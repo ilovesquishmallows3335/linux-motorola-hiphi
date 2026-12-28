@@ -79,6 +79,9 @@ obj-$(CONFIG_COMPAT_VDSO)		+= vdso32-wrap.o
 $(obj)/vdso-wrap.o: $(obj)/vdso/vdso.so
 $(obj)/vdso32-wrap.o: $(obj)/vdso32/vdso.so
 
+obj-$(CONFIG_HIPHI_BUILTIN_DTB)		+= hiphi_boot.o hiphi_dtb.o
+$(obj)/hiphi_dtb.o: arch/arm64/boot/dts/qcom/sm8450-motorola-hiphi.dtb
+
 obj-y					+= probes/
 obj-y					+= head.o
 always-$(KBUILD_BUILTIN)		+= vmlinux.lds
