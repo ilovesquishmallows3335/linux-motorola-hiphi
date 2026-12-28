@@ -59,10 +59,12 @@ static void __init hiphi_import_reserved(const void *fdt)
 
 			if (!size)
 				continue;
-			if (fdt_getprop(fdt, node, "no-map", NULL))
-				memblock_mark_nomap(base, size);
-			else
-				memblock_reserve(base, size);
+			/*
+			 * Never map any of it, "no-map" or not: reserving a
+			 * range here would make our own no-map node for the
+			 * same range fail.
+			 */
+			memblock_mark_nomap(base, size);
 			pr_info("hiphi: ABL reserves %pa+%pa %s\n",
 				&base, &size, name ?: "?");
 			n++;
