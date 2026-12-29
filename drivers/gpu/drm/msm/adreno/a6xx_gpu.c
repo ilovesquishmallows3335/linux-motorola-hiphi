@@ -481,6 +481,38 @@ void a6xx_emit_set_pseudo_reg(struct msm_ringbuffer *ring,
 			 CP_SET_AMBLE_2_TYPE(KMD_AMBLE_TYPE));
 }
 
+/*
+ * On the Motorola Edge 30 Pro the bank swizzling and UBWC settings of RB, SP
+ * and GRAS are back at their reset values by the time work runs, while TPL1
+ * and UCHE keep theirs. Images are then written in one layout and read in
+ * another. What resets them is not known. Set them again in front of each
+ * submit.
+ */
+static bool nc_fix = true;
+module_param(nc_fix, bool, 0644);
+MODULE_PARM_DESC(nc_fix, "Restore the UBWC settings in front of each submit on A730 (default on)");
+
+static void a7xx_emit_nc_mode(struct adreno_gpu *adreno_gpu, struct msm_ringbuffer *ring)
+{
+	const struct qcom_ubwc_cfg_data *cfg = adreno_gpu->ubwc_config;
+	u32 hbb = cfg->highest_bank_bit - 13;
+	u32 common = (hbb & 3) << 1 | qcom_ubwc_min_acc_length_64b(cfg) << 3 |
+		     qcom_ubwc_get_ubwc_mode(cfg);
+	u32 lvl2_dis = !(qcom_ubwc_swizzle(cfg) & UBWC_SWIZZLE_ENABLE_LVL2);
+
+	/* The same values as in a6xx_set_ubwc_config() */
+	OUT_PKT7(ring, CP_WAIT_FOR_IDLE, 0);
+	OUT_PKT4(ring, REG_A6XX_RB_NC_MODE_CNTL, 1);
+	OUT_RING(ring, common | lvl2_dis << 12 | (cfg->ubwc_enc_version >= UBWC_4_0) << 11 |
+		 (hbb >> 2) << 10 | qcom_ubwc_enable_amsbc(cfg) << 4);
+	OUT_PKT4(ring, REG_A6XX_SP_NC_MODE_CNTL, 1);
+	OUT_RING(ring, common | lvl2_dis << 12 | (hbb >> 2) << 10 | 2 << 4);
+	OUT_PKT4(ring, REG_A6XX_TPL1_NC_MODE_CNTL, 1);
+	OUT_RING(ring, common | lvl2_dis << 6 | (hbb >> 2) << 4);
+	OUT_PKT4(ring, REG_A7XX_GRAS_NC_MODE_CNTL, 1);
+	OUT_RING(ring, FIELD_PREP(GENMASK(8, 5), hbb & 3));
+}
+
 static void a7xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 {
 	unsigned int index = submit->seqno % MSM_GPU_SUBMIT_STATS_COUNT;
@@ -532,6 +564,9 @@ static void a7xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 		OUT_PKT7(ring, CP_SET_MARKER, 1);
 		OUT_RING(ring, 0x00d); /* IB1LIST start */
 	}
+
+	if (adreno_is_a730(adreno_gpu) && READ_ONCE(nc_fix))
+		a7xx_emit_nc_mode(adreno_gpu, ring);
 
 	/* Submit the commands */
 	for (i = 0; i < submit->nr_cmds; i++) {
