@@ -7,6 +7,7 @@
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
+#include <linux/sched.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
 
@@ -80,6 +81,10 @@ struct ak7375_device {
 
 	/* active or standby mode */
 	bool active;
+
+	/* who moved the lens last, to park it when they are gone */
+	pid_t owner;
+	bool powered;
 };
 
 static inline struct ak7375_device *to_ak7375_vcm(struct v4l2_ctrl *ctrl)
@@ -119,6 +124,29 @@ static int ak7375_set_ctrl(struct v4l2_ctrl *ctrl)
 	struct ak7375_device *dev_vcm = to_ak7375_vcm(ctrl);
 	const struct ak73xx_chipdef *cdef = dev_vcm->cdef;
 
+	/*
+	 * Programs like the media session keep the node open all the time. So
+	 * power the lens with its first position, not with open(), and turn it
+	 * off again at 0.
+	 */
+	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE && !ctrl->val) {
+		if (dev_vcm->powered) {
+			dev_vcm->powered = false;
+			pm_runtime_put_sync(dev_vcm->sd.dev);
+		}
+		return 0;
+	}
+
+	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE && !dev_vcm->powered) {
+		int ret = pm_runtime_resume_and_get(dev_vcm->sd.dev);
+
+		if (ret)
+			return ret;
+		dev_vcm->powered = true;
+	}
+
+	dev_vcm->owner = task_tgid_nr(current);
+
 	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE)
 		return ak7375_i2c_write(dev_vcm, cdef->reg_position,
 					ctrl->val << cdef->shift_pos, 2);
@@ -132,12 +160,15 @@ static const struct v4l2_ctrl_ops ak7375_vcm_ctrl_ops = {
 
 static int ak7375_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
-	return pm_runtime_resume_and_get(sd->dev);
+	return 0;
 }
 
 static int ak7375_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
-	pm_runtime_put(sd->dev);
+	struct ak7375_device *dev_vcm = sd_to_ak7375_vcm(sd);
+
+	if (dev_vcm->owner == task_tgid_nr(current))
+		v4l2_ctrl_s_ctrl(dev_vcm->focus, 0);
 
 	return 0;
 }
