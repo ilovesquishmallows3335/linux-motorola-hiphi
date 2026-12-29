@@ -414,6 +414,15 @@
 	status = "okay";
 };
 
+&gpu {
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	/* Signed by Motorola, so it has to come from the phone itself */
+	firmware-name = "qcom/sm8450/motorola/hiphi/a730_zap.mbn";
+};
+
 &i2c4 {
 	clock-frequency = <400000>;
 	status = "okay";

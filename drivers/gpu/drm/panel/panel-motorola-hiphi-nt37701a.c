@@ -33,6 +33,7 @@ struct nt37701a {
 	struct drm_dsc_config dsc;
 	struct gpio_desc *reset_gpio;
 	struct regulator_bulk_data *supplies;
+	bool booted;
 };
 
 /* Vendor power-up order */
@@ -59,8 +60,9 @@ static void nt37701a_reset(struct nt37701a *ctx)
 	usleep_range(11000, 12000);
 }
 
-static void nt37701a_on(struct mipi_dsi_multi_context *ctx)
+static void nt37701a_on(struct mipi_dsi_multi_context *ctx, u16 brightness)
 {
+	/* The controller ignores part of this in high speed mode */
 	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 
 	mipi_dsi_dcs_write_seq_multi(ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00);
@@ -81,8 +83,12 @@ static void nt37701a_on(struct mipi_dsi_multi_context *ctx)
 				     0x1c, 0x01, 0x7e, 0x00, 0x0f, 0x08, 0xbb,
 				     0x04, 0x3d, 0x10, 0xf0);
 	mipi_dsi_dcs_write_seq_multi(ctx, 0x03, 0x01);
-	mipi_dsi_dcs_write_seq_multi(ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
-				     0x00, 0x00);
+	/*
+	 * The vendor sends 0 here and raises it later, but a write from
+	 * the backlight core's enable hook does not reliably stick.
+	 */
+	mipi_dsi_dcs_write_var_seq_multi(ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
+					 brightness >> 8, brightness & 0xff);
 	mipi_dsi_dcs_write_seq_multi(ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
 	mipi_dsi_dcs_set_tear_on_multi(ctx, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
 	mipi_dsi_dcs_set_column_address_multi(ctx, 0, 1080 - 1);
@@ -108,15 +114,22 @@ static int nt37701a_prepare(struct drm_panel *panel)
 		return ret;
 	usleep_range(10000, 11000);
 
-	nt37701a_reset(ctx);
-	nt37701a_on(&dsi_ctx);
-
 	/*
 	 * The vendor's rate control table allows a QP of 8 in the first range,
 	 * VESA's (and drm_dsc_helper's) only 4. The DSI host has just filled in
 	 * the latter and the DPU has not read it yet, so fix it for both ends.
 	 */
 	ctx->dsc.rc_range_params[0].range_max_qp = 8;
+
+	/* The bootloader has set up the panel for the same mode, so keep that */
+	if (ctx->booted) {
+		ctx->booted = false;
+		return 0;
+	}
+
+	nt37701a_reset(ctx);
+	nt37701a_on(&dsi_ctx, panel->backlight->props.brightness);
+
 	drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
 	mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
 
@@ -226,10 +239,12 @@ static int nt37701a_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "failed to get reset GPIO\n");
-	/* Asserting reset here blanks whatever the bootloader left on screen */
-	ret = gpiod_direction_output(ctx->reset_gpio, 1);
+	/* If the bootloader has the panel running, leave it that way */
+	ctx->booted = gpiod_get_direction(ctx->reset_gpio) == 0 &&
+		      gpiod_get_value_cansleep(ctx->reset_gpio) == 0;
+	ret = gpiod_direction_output(ctx->reset_gpio, !ctx->booted);
 	if (ret)
-		return dev_err_probe(dev, ret, "failed to assert reset\n");
+		return dev_err_probe(dev, ret, "failed to set up reset\n");
 
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
