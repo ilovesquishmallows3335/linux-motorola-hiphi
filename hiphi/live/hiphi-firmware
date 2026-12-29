@@ -1,0 +1,92 @@
+#!/sbin/openrc-run
+# Some of the phone's chips only accept firmware signed by Motorola. Copy it
+# from this phone's own Android partitions, which are only ever read, then
+# start the drivers that need it.
+
+description="Fetch Motorola-signed firmware from the phone"
+
+dst=/lib/firmware/qcom/sm8450/motorola/hiphi
+mnt=/run/hiphi-android
+
+depend() {
+	need devfs
+	before tinydm
+	after udev-settle
+}
+
+# Draw with the CPU. Slow, but doesn't need the GPU.
+use_software() {
+	mkdir -p /etc/tinydm.d/env-wayland.d
+	echo "export LIBGL_ALWAYS_SOFTWARE=1" > /etc/tinydm.d/env-wayland.d/hiphi-software.sh
+}
+
+# Compressed and tiled images come out scrambled on this phone although the
+# kernel programs the right layout. Cause unknown, so use linear ones.
+use_gpu() {
+	mkdir -p /etc/tinydm.d/env-wayland.d
+	echo "export KWIN_DRM_USE_MODIFIERS=0 FD_MESA_DEBUG=noubwc,notile TU_DEBUG=noubwc" \
+		> /etc/tinydm.d/env-wayland.d/hiphi-gpu.sh
+}
+
+# Device node of the partition called $1
+part() {
+	local u
+	for u in /sys/class/block/*/uevent; do
+		if grep -qx "PARTNAME=$1" "$u"; then
+			echo "/dev/$(sed -n 's/^DEVNAME=//p' "$u")"
+			return 0
+		fi
+	done
+	return 1
+}
+
+mount_ro() {
+	blockdev --setro "$1"
+	mount -t erofs -o ro "$1" "$mnt" 2>/dev/null ||
+		mount -t ext4 -o ro,noload "$1" "$mnt" 2>/dev/null ||
+		mount -t vfat -o ro "$1" "$mnt" 2>/dev/null
+}
+
+# fetch FILE DEVICE...: copy FILE.* from the first device that has it
+fetch() {
+	local name="$1" d f found=""
+	shift
+	for d in "$@"; do
+		[ -b "$d" ] && mount_ro "$d" || continue
+		for f in "$mnt"/firmware/$name.* "$mnt"/image/$name.*; do
+			[ -f "$f" ] && cp "$f" "$dst/" && found="$d"
+		done
+		umount "$mnt"
+		if [ -n "$found" ]; then
+			einfo "$name: from $found"
+			return 0
+		fi
+	done
+	ewarn "$name: not found"
+	return 1
+}
+
+start() {
+	local super
+	ebegin "Fetching firmware from the phone"
+	mkdir -p "$dst" "$mnt"
+
+	super=$(part super) && blockdev --setro "$super" && make-dynpart-mappings "$super"
+	if [ -e /etc/hiphi-software ]; then
+		use_software
+	elif fetch a730_zap "$(part modem_a)" "$(part modem_b)" \
+			/dev/mapper/vendor_a /dev/mapper/vendor_b; then
+		# The kernel derives the .bNN names from the main file's name
+		[ -f "$dst/a730_zap.mbn" ] || cp "$dst/a730_zap.mdt" "$dst/a730_zap.mbn"
+		use_gpu
+	else
+		ewarn "using software rendering"
+		use_software
+	fi
+
+	# The ADSP runs sound, battery and charging
+	if fetch adsp "$(part modem_a)" "$(part modem_b)"; then
+		modprobe -a qcom_pd_mapper qrtr_smd pmic_glink qcom_battmgr qcom_q6v5_pas
+	fi
+	eend 0
+}

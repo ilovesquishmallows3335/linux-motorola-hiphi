@@ -1,0 +1,245 @@
+#!/bin/sh
+# First-boot test environment for the Motorola Edge 30 Pro.
+# Runs from RAM and never mounts or writes the phone's storage.
+export PATH=/bin
+/bin/busybox --install -s /bin
+
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /dev/pts /run /tmp
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmp /tmp
+mount -t configfs cfg /sys/kernel/config
+mount -t pstore pstore /sys/fs/pstore 2>/dev/null
+hostname hiphi
+
+log() { echo "hiphi-init: $*" > /dev/kmsg; }
+log "init started"
+
+# The speaker amplifiers are lost once their link or the codecs that clock it
+# have been suspended, so keep those awake. Has to come before their drivers.
+for d in 3250000.soundwire 3240000.codec 33f0000.codec 3440000.pinctrl; do
+	c=/sys/bus/platform/devices/$d/power/control
+	[ -e $c ] && echo on > $c
+done
+
+# USB: serial console plus network, driven by whichever UDC appears.
+G=/sys/kernel/config/usb_gadget/g1
+mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409
+echo 0x1d6b > $G/idVendor
+echo 0x0104 > $G/idProduct
+echo "Motorola" > $G/strings/0x409/manufacturer
+echo "Edge 30 Pro Linux" > $G/strings/0x409/product
+echo "hiphi" > $G/strings/0x409/serialnumber
+echo "serial+net" > $G/configs/c.1/strings/0x409/configuration
+mkdir -p $G/functions/acm.0 $G/functions/ncm.0
+echo 02:00:00:00:00:01 > $G/functions/ncm.0/dev_addr
+echo 02:00:00:00:00:02 > $G/functions/ncm.0/host_addr
+ln -s $G/functions/acm.0 $G/configs/c.1/
+ln -s $G/functions/ncm.0 $G/configs/c.1/
+
+usb_up() {
+	n=0
+	while [ -z "$(ls /sys/class/udc)" ]; do
+		n=$((n + 1))
+		[ $n = 60 ] && log "no USB controller after 60s"
+		sleep 1
+	done
+	udc=$(ls /sys/class/udc | head -n1)
+	echo "$udc" > $G/UDC && log "USB gadget on $udc"
+	ip addr add 172.16.42.1/24 dev usb0
+	ip link set usb0 up
+	udhcpd /etc/udhcpd.conf
+	# Only reachable over the cable: usb0 is the only network interface
+	telnetd -b 172.16.42.1 -l /bin/hiphi-shell
+	while :; do
+		setsid sh -c 'exec /bin/hiphi-shell < /dev/ttyGS0 > /dev/ttyGS0 2>&1'
+		sleep 1
+	done
+}
+usb_up &
+
+(
+	sleep 15
+	log "partitions: $(grep -c . /proc/partitions)"
+	log "udc: $(ls /sys/class/udc)"
+	log "deferred: $(cat /sys/kernel/debug/devices_deferred 2>/dev/null | tr '\n' ' ')"
+) &
+
+# Device node of the partition called $1
+part() {
+	for u in /sys/class/block/*/uevent; do
+		if grep -qx "PARTNAME=$1" "$u"; then
+			echo "/dev/$(sed -n 's/^DEVNAME=//p' "$u")"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# Volume label if $1 holds an ext2/3/4 filesystem
+ext4_label() {
+	[ "$(dd if="$1" bs=1 skip=1080 count=2 2>/dev/null | hexdump -e '1/2 "%04x"')" = ef53 ] || return 1
+	dd if="$1" bs=1 skip=1144 count=16 2>/dev/null | tr -d '\0'
+}
+
+# Make every partition read-only except $1, if given. The disk that holds $1
+# has to stay writable as a whole, since its flag covers all its partitions.
+lock_storage() {
+	keep=${1##*/}
+	for d in /sys/class/block/sd*; do
+		n=${d##*/}
+		[ "$n" = "$keep" ] && continue
+		[ -n "$keep" ] && [ -d "$d/$keep" ] && continue
+		blockdev --setro "/dev/$n" || log "cannot lock $n"
+	done
+}
+
+# Hand over to the system mounted on /newroot. PID 1 only.
+switch() {
+	log "starting $1"
+	kill -9 -1
+	umount /sys/kernel/config /sys/fs/pstore /sys/kernel/debug /dev/pts 2>/dev/null
+	mkdir -p /newroot/proc /newroot/sys /newroot/dev
+	mount --move /dev /newroot/dev
+	mount --move /sys /newroot/sys
+	mount --move /proc /newroot/proc
+	exec switch_root /newroot /sbin/init
+}
+
+# Boot the system installed on userdata, if there is one. PID 1 only.
+start_installed() {
+	root=$(part userdata) || return 1
+	[ "$(ext4_label "$root")" = hiphi-linux ] || return 1
+	if volup; then
+		log "Volume Up held: not starting the installed system"
+		return 1
+	fi
+	lock_storage "$root"
+	e2fsck -p "$root" > /dev/kmsg 2>&1
+	[ $? -lt 4 ] || log "the root filesystem has errors that need e2fsck"
+	mkdir -p /newroot
+	mount -t ext4 -o noatime "$root" /newroot || return 1
+	switch "the installed system"
+}
+
+# Waits for start-live.sh to send a system image, checks it and marks it ready.
+receive() {
+	mkdir -p /live
+	mount -t tmpfs -o size=3G live /live
+	while :; do
+		if [ -e /live/ready ]; then
+			sleep 1
+			continue
+		fi
+		rm -f /live/img
+		nc -l -p 5000 | {
+			read -r magic sum now mode
+			[ "$magic" = HIPHI ] || exit 1
+			echo "$sum" > /live/sum
+			echo "$now" > /live/now
+			echo "$mode" > /live/mode
+			log "receiving system image"
+			cat > /live/img
+		} || continue
+		if [ "$(sha256sum /live/img | cut -d' ' -f1)" = "$(cat /live/sum)" ]; then
+			log "image received and verified"
+			: > /live/ready
+		else
+			log "image is damaged or incomplete, send it again"
+		fi
+	done
+}
+
+open_image() {
+	date -s "@$(cat /live/now)" > /dev/null
+	mkdir -p /live/ro /live/rw /newroot
+	grep -q ' /live/ro ' /proc/mounts || mount -t squashfs -o loop,ro /live/img /live/ro
+}
+
+# Runs the received system from RAM. PID 1 only.
+start_live() {
+	lock_storage
+	open_image || return 1
+	mount -t tmpfs -o size=2G rw /live/rw || return 1
+	mkdir /live/rw/up /live/rw/work
+	mount -t overlay -o lowerdir=/live/ro,upperdir=/live/rw/up,workdir=/live/rw/work \
+		live /newroot || return 1
+	[ "$(cat /live/mode)" = software ] && : > /newroot/etc/hiphi-software
+	switch "the live system"
+}
+
+# Offer partition $1 for download, preceded by its checksum
+offer() {
+	{ sha256sum "$1" | cut -d' ' -f1; cat "$1"; } | timeout 300 nc -l -p 5001 > /dev/null
+}
+
+# Installs the received system on userdata, erasing it. The computer first
+# downloads Android's boot partitions, and nothing is erased until it then
+# sends the go-ahead.
+install() {
+	root=$(part userdata) && a=$(part boot_a) && b=$(part boot_b) ||
+		{ log "install: partitions not found"; return 1; }
+	lock_storage "$root"
+	open_image || return 1
+	log "install: sending a backup of Android's boot partitions"
+	offer "$a" && offer "$b" || { log "install: no backup taken"; return 1; }
+	[ "$(timeout 600 nc -l -p 5002 | head -n1)" = "ERASE-ANDROID $(cat /live/sum)" ] ||
+		{ log "install: not confirmed"; return 1; }
+
+	log "install: erasing $root"
+	mount -o bind /dev /live/ro/dev
+	mount -t proc proc /live/ro/proc
+	# Gets its real name only once everything is in place
+	chroot /live/ro /sbin/mkfs.ext4 -q -F -L hiphi-partial "$root" > /dev/kmsg 2>&1 &&
+		mount -t ext4 -o noatime "$root" /newroot || return 1
+	log "install: copying the system"
+	umount /live/ro/proc /live/ro/dev
+	cp -a /live/ro/. /newroot/ && sync || { umount /newroot; return 1; }
+	dd if=/dev/urandom bs=16 count=1 2>/dev/null | hexdump -v -e '16/1 "%02x" "\n"' \
+		> /newroot/etc/machine-id
+	umount /newroot || return 1
+	mount -o bind /dev /live/ro/dev
+	chroot /live/ro /usr/sbin/tune2fs -L hiphi-linux "$root" > /dev/kmsg 2>&1 || return 1
+	umount /live/ro/dev
+	sync
+	log "install: done"
+}
+
+report_install() {
+	if install; then r=OK; else r=FAILED; fi
+	dmesg | grep 'install:' | tail -n 3 > /live/result
+	{ echo "$r"; cat /live/result; } | timeout 120 nc -l -p 5003 > /dev/null
+	[ $r = OK ]
+}
+
+# UFS takes a moment to appear
+n=0
+while [ $n -lt 10 ] && ! part userdata > /dev/null; do
+	n=$((n + 1))
+	sleep 1
+done
+start_installed
+
+receive &
+
+(
+	while :; do
+		setsid cttyhack /bin/hiphi-shell
+		sleep 1
+	done
+) &
+
+while :; do
+	if [ -e /live/ready ]; then
+		case "$(cat /live/mode)" in
+		install) report_install && sleep 2 && start_installed ;;
+		*) start_live ;;
+		esac
+		log "could not start the system, send it again"
+		umount /newroot /live/ro/dev /live/ro/proc /live/ro 2>/dev/null
+		rm -f /live/ready
+	fi
+	sleep 1
+done

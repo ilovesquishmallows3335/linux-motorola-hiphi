@@ -1,0 +1,7 @@
+#!/bin/sh
+echo
+echo "Motorola Edge 30 Pro, $(uname -sr). Running from RAM."
+echo "Run 'report' to print everything needed for the next step."
+echo "Waiting for start-live.sh. Run 'screentest' to check the screen and touch."
+echo "Run 'reboot -f' to go back to Android."
+exec /bin/sh -i

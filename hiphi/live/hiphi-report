@@ -1,0 +1,26 @@
+#!/bin/sh
+# Hide hardware addresses in everything printed
+[ -n "$HIPHI_FILTER" ] || {
+	HIPHI_FILTER=1 "$0" 2>&1 | sed -E 's/([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}/(address)/g'
+	exit
+}
+# Prints what is needed to debug the desktop and the GPU.
+s() { echo; echo "===== $*"; }
+s system; uname -a; uptime; free -m
+s GPU; ls -l /dev/dri /lib/firmware/qcom/sm8450/motorola/hiphi 2>&1; ls /dev/mapper
+ls -l /sys/class/drm; cat /sys/class/devfreq/*gpu*/cur_freq 2>/dev/null
+s services; rc-status -a 2>/dev/null | grep -vE 'started|stopped'
+s desktop; ps -o pid,user,args | grep -E 'kwin|plasma|tinydm' | grep -v grep
+s session log; tail -n 80 /home/user/.local/state/tinydm.log
+s temperatures; for z in /sys/class/thermal/thermal_zone*; do echo "$(cat $z/type) $(cat $z/temp 2>/dev/null)"; done | sort -k2 -n | tail -n 5
+s renderer; su user -c 'XDG_RUNTIME_DIR=/run/user/10000 WAYLAND_DISPLAY=wayland-1 timeout 10 eglinfo -B' 2>&1 | grep -iE 'renderer|version|error' | sort -u
+s speed; for p in /sys/devices/system/cpu/cpufreq/policy*; do echo "$p: $(cat $p/scaling_governor) now $(cat $p/scaling_cur_freq) max $(cat $p/cpuinfo_max_freq)"; done
+cat /sys/kernel/debug/interconnect/interconnect_summary 2>/dev/null | grep -E 'ebi|l3|llcc|cpu' | head -n 30
+s wifi; ip -br link; rfkill list 2>/dev/null
+dmesg | grep -iE 'ath11k|mhi|pwrseq|1c00000.pcie: PCIe' | head -n 120
+s bluetooth; timeout 5 btmgmt info < /dev/null; timeout 5 bluetoothctl show < /dev/null | grep -vi name
+s sound; cat /proc/asound/cards; ls /proc/asound; cat /sys/class/remoteproc/*/name /sys/class/remoteproc/*/state
+s battery; for b in /sys/class/power_supply/*; do echo "$b: $(cat $b/status 2>/dev/null) $(cat $b/capacity 2>/dev/null)%"; done
+s modules; lsmod | awk '{print $1}' | sort | tr '\n' ' '
+s deferred; cat /sys/kernel/debug/devices_deferred
+s kernel; dmesg | grep -viE 'androidboot|serialno|dependency cycle|reserved mem' | tail -n 220

@@ -1,0 +1,25 @@
+#!/bin/sh
+# Prints hardware facts. Leaves out serial numbers and other identifiers.
+s() { echo; echo "===== $*"; }
+mount -t debugfs dbg /sys/kernel/debug 2>/dev/null
+s kernel; uname -a; cat /proc/cmdline
+s panel and board
+F=/sys/firmware/abl_fdt
+if [ -r $F ]; then
+	strings $F | grep -iE '^(mot|dsi|qcom,mdss).*(csot|tianma|nt37701|ili7838)' | sort -u | head
+	strings $F | grep -oE '(panel_name|msm_drm\.dsi_display0)=[^ ]*' | sort -u
+fi
+s memory; free -m; cat /proc/iomem
+s storage; cat /proc/partitions
+s usb; ls -l /sys/class/udc
+s regulators; cat /sys/kernel/debug/regulator/regulator_summary
+s deferred; cat /sys/kernel/debug/devices_deferred
+s screen
+for c in /sys/class/drm/card*-*; do echo "$c: $(cat $c/status) $(cat $c/enabled) $(cat $c/modes 2>/dev/null | head -n1)"; done
+ls -l /dev/fb0; cat /proc/fb
+for b in /sys/class/backlight/*; do echo "$b: $(cat $b/brightness) of $(cat $b/max_brightness)"; done
+grep -E 'mdss|disp|dsi' /sys/kernel/debug/clk/clk_summary
+grep -hE 'dsi|goodix|gpio(0|20|21|86) ' /proc/interrupts
+s input; cat /proc/bus/input/devices
+s previous crash; ls -l /sys/fs/pstore
+s dmesg; dmesg | grep -viE 'serialno|androidboot'
