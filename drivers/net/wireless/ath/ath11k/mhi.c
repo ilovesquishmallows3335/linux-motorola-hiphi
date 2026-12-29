@@ -4,6 +4,7 @@
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
+#include <linux/moduleparam.h>
 #include <linux/msi.h>
 #include <linux/pci.h>
 #include <linux/firmware.h>
@@ -332,6 +333,12 @@ static int ath11k_mhi_read_addr_from_dt(struct mhi_controller *mhi_ctrl)
 	return 0;
 }
 
+/* hiphi: knobs for finding out why the firmware download stalls */
+static unsigned int seg_kb = 512;
+module_param(seg_kb, uint, 0644);
+static unsigned int dma_bits;
+module_param(dma_bits, uint, 0644);
+
 int ath11k_mhi_register(struct ath11k_pci *ab_pci)
 {
 	struct ath11k_base *ab = ab_pci->ab;
@@ -380,7 +387,14 @@ int ath11k_mhi_register(struct ath11k_pci *ab_pci)
 
 	mhi_ctrl->rddm_size = RDDM_DUMP_SIZE;
 	mhi_ctrl->sbl_size = SZ_512K;
-	mhi_ctrl->seg_len = SZ_512K;
+	mhi_ctrl->seg_len = clamp(seg_kb, 4U, 4096U) * SZ_1K;
+	if (dma_bits >= 28 && dma_bits <= 36) {
+		ab_pci->dma_mask = DMA_BIT_MASK(dma_bits);
+		if (dma_set_mask_and_coherent(ab->dev, ab_pci->dma_mask))
+			ath11k_warn(ab, "cannot set a %u bit DMA mask\n", dma_bits);
+		mhi_ctrl->iova_stop = ab_pci->dma_mask;
+	}
+	ath11k_info(ab, "segments of %u KiB, DMA mask %llx\n", seg_kb, ab_pci->dma_mask);
 	mhi_ctrl->fbc_download = true;
 	mhi_ctrl->runtime_get = ath11k_mhi_op_runtime_get;
 	mhi_ctrl->runtime_put = ath11k_mhi_op_runtime_put;

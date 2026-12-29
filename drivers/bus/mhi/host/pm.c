@@ -1344,6 +1344,23 @@ int mhi_sync_power_up(struct mhi_controller *mhi_cntrl)
 			mhi_state_str(mhi_cntrl->dev_state),
 			mhi_state_str(mhi_get_mhi_state(mhi_cntrl)),
 			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+	if (ret && mhi_cntrl->bhie) {
+		static const u32 regs[] = { BHI_ERRCODE, BHI_ERRDBG1, BHI_ERRDBG2,
+					    BHI_ERRDBG3, BHI_STATUS };
+		u32 v[ARRAY_SIZE(regs)] = { 0 }, st = 0, lo = 0, hi = 0, sz = 0;
+		int i;
+
+		for (i = 0; i < ARRAY_SIZE(regs); i++)
+			if (mhi_read_reg(mhi_cntrl, mhi_cntrl->bhi, regs[i], &v[i]))
+				break;
+		mhi_read_reg(mhi_cntrl, mhi_cntrl->bhie, BHIE_TXVECSTATUS_OFFS, &st);
+		mhi_read_reg(mhi_cntrl, mhi_cntrl->bhie, BHIE_TXVECADDR_LOW_OFFS, &lo);
+		mhi_read_reg(mhi_cntrl, mhi_cntrl->bhie, BHIE_TXVECADDR_HIGH_OFFS, &hi);
+		mhi_read_reg(mhi_cntrl, mhi_cntrl->bhie, BHIE_TXVECSIZE_OFFS, &sz);
+		dev_err(&mhi_cntrl->mhi_dev->dev,
+			"BHI err %08x dbg %08x %08x %08x status %08x, BHIe status %08x table %08x:%08x size %x\n",
+			v[0], v[1], v[2], v[3], v[4], st, hi, lo, sz);
+	}
 	if (ret)
 		mhi_power_down(mhi_cntrl, false);
 
