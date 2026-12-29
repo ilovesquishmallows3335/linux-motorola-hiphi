@@ -1,0 +1,50 @@
+#!/bin/sh
+# camera-test [wide|main|front]: loads its drivers one at a time and takes a picture.
+# Every step reaches the disk before it runs, so the last line of the log
+# names the culprit if the phone freezes.
+B=/run/luma-hiphi/bin
+O=/home/luma/camera
+case "$1" in
+main) S=ov50a PHY=msm_csiphy2 N=main R=90 ;;
+front) S=ov60a PHY=msm_csiphy4 N=selfie R=270 ;;
+*) S=s5kjn1 PHY=msm_csiphy3 N=ultrawide R=270 ;;
+esac
+mkdir -p $O; L=$O/log.txt
+[ -f $L ] && mv $L $O/log-before.txt
+say() { echo "$*" | tee -a $L; sync $L; }
+finish() {
+	say "== kernel messages"
+	dmesg | sed -n "/hiphi-camera-test $$/,\$p" | grep -v audit | tail -n 60 | cut -c1-160 | tee -a $L
+	say "$1"; chown -R --reference=/home/luma $O; sync; exit
+}
+echo "hiphi-camera-test $$" > /dev/kmsg
+say "camera test, kernel $(uname -r)"
+i=0
+for m in camcc-sm8450 slg51000-regulator i2c-qcom-cci ak7375 s5kjn1 ov50a qcom-camss; do
+	i=$((i + 1)); say "step $i: loading $m"
+	modprobe $m 2>&1 | tee -a $L
+	sleep 2
+done
+say "step 6: looking for the camera"
+for t in 1 2 3 4 5; do ls /dev/media* > /dev/null 2>&1 && ls /dev/v4l-subdev* > /dev/null 2>&1 && break; sleep 1; done
+for d in /sys/class/video4linux/v4l-subdev*; do [ -e "$d" ] && cat $d/name; done 2>/dev/null | grep "$S" | tee -a $L
+grep -q "^$S " $L || finish "NO CAMERA FOUND"
+say "step 7: taking a picture"
+rm -f $O/shot.raw
+f=$($B/camgrab $O/shot.raw 40 "$S*:0:0" $PHY:0:1 msm_csid0:0:1 msm_vfe0_rdi0:0:1 msm_vfe0_video0 2>> $L); sync
+grep -E 'FAILED|frame|exposure' $L | tail -n 12
+if [ -z "$f" ] && [ $S != s5kjn1 ]; then
+	# The one number that is a guess: how long the receiver waits for a line
+	for t in 16 20 25 30 40 12; do
+		say "trying settle count $t"; echo $t > /sys/module/qcom_camss/parameters/cphy_settle
+		f=$($B/camgrab $O/shot.raw 40 "$S*:0:0" $PHY:0:1 msm_csid0:0:1 msm_vfe0_rdi0:0:1 msm_vfe0_video0 2>> $L); sync
+		[ -n "$f" ] && say "settle count $t works" && break
+	done
+	[ -n "$f" ] || echo 0 > /sys/module/qcom_camss/parameters/cphy_settle
+fi
+[ -n "$f" ] || finish "NO PICTURE"
+say "step 8: $f"
+python3 $B/raw2png.py $O/shot.raw $f $O/$N.png $R 2>&1 | tee -a $L
+[ -s $O/$N.png ] || finish "NO PICTURE"
+rm -f $O/shot.raw
+finish "PICTURE TAKEN: $O/$N.png"

@@ -1,0 +1,22 @@
+#!/bin/sh
+# The motion and light sensors belong to a chip of their own. It gets its
+# firmware and settings from what sensors-setup copied, then Luma reads it.
+H=/var/lib/luma-hiphi/sensors
+F=/run/luma-hiphi/firmware/qcom/sm8450/motorola/hiphi
+[ -f $H/ready ] || { echo "run sensors-setup first"; exit 1; }
+cp $H/fw/slpi.* $F/ || exit 1
+modprobe -a qcom_pd_mapper qrtr_smd fastrpc qcom_q6v5_pas
+r=
+for t in $(seq 20); do
+	for d in /sys/class/remoteproc/remoteproc*; do
+		case "$(cat $d/name) $(cat $d/firmware)" in *slpi*) r=$d ;; esac
+	done
+	[ -n "$r" ] && break; sleep 1
+done
+[ -n "$r" ] || { echo "the sensor chip is not there"; exit 1; }
+# If it crashes, leave it off instead of starting it for ever
+echo disabled > $r/recovery
+[ "$(cat $r/state)" = running ] || echo start > $r/state || exit 1
+for t in $(seq 20); do [ -e /dev/fastrpc-sdsp ] && break; sleep 1; done
+[ -e /dev/fastrpc-sdsp ] || { echo "no connection to the sensor chip"; exit 1; }
+exec /run/luma-hiphi/bin/hexagonrpcd -f /dev/fastrpc-sdsp -d sdsp -s -R $H/root

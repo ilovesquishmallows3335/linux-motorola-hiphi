@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: CC0-1.0
+# Selfie camera of the Motorola Edge 30 Pro. The black level is the sensor's. The
+# colour matrix is a mild generic one, not measured on this phone.
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+      blackLevel: 4096
+  - Awb:
+  - Ccm:
+      ccms:
+        - ct: 2800
+          ccm: [ 1.55, -0.40, -0.15,
+                -0.30,  1.45, -0.15,
+                -0.10, -0.70,  1.80 ]
+        - ct: 6500
+          ccm: [ 1.60, -0.45, -0.15,
+                -0.20,  1.45, -0.25,
+                -0.05, -0.50,  1.55 ]
+  - Adjust:
+  - Agc:
+...

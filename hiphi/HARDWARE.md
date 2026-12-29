@@ -81,3 +81,71 @@
 - Waydroid needs mesa.fd.mesa.debug=noubwc,notile and mesa.tu.debug=noubwc in waydroid.cfg [properties]; effect not confirmed
 - Version 9 tested in QEMU: a netns behind waydroid0 with policy routing reaches the outside. The xt matches are untested
 - Waydroid arm64_only: the vendor manifest declares android.hardware.media.omx, but the image has no such service, so mediaserver and then MediaProvider hang and /sdcard dies. Fix: overlay vendor/etc/vintf/manifest.xml without it. Not yet confirmed on the phone
+
+## Luma
+
+- luma/: boots the unmodified Luma ARM nightly from /luma/disk.raw on the installed system. Reaches the home screen in QEMU (20261228.2), not tried on the phone
+- SELinux is permissive; updates and the device layer are untested
+- CONFIRMED on the phone: Luma boots, the shell draws correctly. GTK apps are garbled, probably Vulkan with tiled images; trying GSK_RENDERER=ngl, then cairo
+- Luma status bar: 44 logical px at scale 3 is too low. The camera centre is at about 48 px, so luma/status-bar.sh makes it 32 through G_RESOURCE_OVERLAYS (tied to nightly 20261228.2)
+- luma/only-luma.sh deletes the other system and grows Luma, tested in QEMU. hiphi-luma-flash.img is not yet tried from the boot partition
+
+## GPU scrambling, solved (2026-12-29)
+
+- RB_NC_MODE_CNTL, SP_NC_MODE_CNTL and GRAS_NC_MODE_CNTL read 0x2, 0x2, 0x20
+  while the GPU is in use, TPL1 and UCHE keep 0x6 and 0x600000. The earlier
+  check through debugfs restarted the GPU first and so saw them right
+- Setting them again in front of each submit fixes tests/gputest.py on the
+  phone without any Mesa workaround. The cause of the reset is unknown
+- Writing them from the CPU, or reading them back through the CP, restarts
+  the phone
+- CONFIRMED on the phone: with msm.enable_preemption=0 on top (boot image 5) the last small scrambles in Viola are gone too. Preemption is the likely cause of the reset; nc_fix=0 with preemption off is not checked yet
+
+## Cameras (from Motorola's device tree)
+
+- Ultrawide S5KJN1: CCI1 master 0, CSIPHY3, MCLK3 gpio103 24 MHz, reset gpio120,
+  vio slg51000 ldo7 1.8 V, vana L7J 2.8 V, vdig L1J 1.056 V, lens L6J 2.8 V
+- Main OV50A: CCI0 master 0, CSIPHY2, MCLK2 gpio102, reset gpio117
+- Selfie OV60A: CCI1 master 1, CSIPHY4, MCLK4 gpio104, reset gpio108, standby gpio206
+- Depth OV02B1B: CCI0 master 1, CSIPHY1, MCLK1 gpio101, reset gpio24
+- slg51000 at i2c18 0x75, chip select gpio7; pm8010 is RPMh pmic "j"
+- Drivers are blacklisted at boot, luma/bin/camera-test loads them in order
+- Sensor address confirmed from the phone's own vendor partition: 0x56 (0xac in 8 bit), 16 bit registers, id 0x38e1. Rails l1j and l7j register at 1.056 V and 2.8 V
+- CONFIRMED 2026-12-29 (image 6): S5KJN1 answers at 0x56 on i2c-2, all five drivers load without a freeze, 40 frames of 8160x6144 pgAA arrive with no kernel errors, and brightness follows exposure and gain. Picture content not yet looked at; gain ended at its maximum of 64
+- CONFIRMED: the first ultrawide picture shows a real scene. It was grey, the
+  50 MP mode delivers quad Bayer blocks. libcamera had chosen that mode, so it
+  sees the camera. Upright needs 270 degrees clockwise, V4L2 rotation 90
+- Luma's Camera app finds cameras by running "cam", which nightly 20261228.2
+  does not have. luma/bin/cam stands in, luma/camera/ holds the additions
+- CONFIRMED (image 7): 4080x3072 with 5120 byte lines arrives without errors, colour channels differ (picture not seen yet). slg51000 did not autoload for want of an of: alias, fixed after image 7; /etc/modules-load.d works around it
+- CONFIRMED (image 7, after loading slg51000 by hand): libcamera streams 60 pictures at 4032x2268 through the GPU software ISP on FD730, raw stride 5120 accepted, 29.6 ms a frame. The tuning file is used. Camera app itself not reported yet
+- CONFIRMED: the native Camera app shows the ultrawide, very slowly: 4032x2268 RGBA is scaled, turned and converted on the CPU. libcamera 0.7.2 has no autofocus in its simple IPA and the lens actuator is not in the device tree. Plan: 2x2 more binned sensor mode and actuator type from the stock sensormodule file, then drive the lens
+- CONFIRMED (image 8): the Camera app is smooth and focuses
+- Bluetooth LE was off in every kernel up to hiphi14, on since hiphi15 (boot image 9). Bluetooth in Luma not checked on the phone yet
+- CONFIRMED (image 9): in Luma the controller is up with LE, a headset is paired, connected, reports its battery and is the default sink. Two "a2dp-sink: Device or resource busy" at connect time, as in postmarketOS. Sound itself not reported yet
+- A Bluetooth headset pairs and connects but the link keeps dropping, in postmarketOS and Luma alike. The four round test (as is, no discovery, Wi-Fi off, LE off) was reported as not working. Cause unknown
+
+## Main camera OV50A (from the stock files)
+
+- 0x10 on CCI0 master 0, id 0x5041 at 0x300b, RGGB, three C-PHY trios at
+  2.793 Gsymbol/s (pixel clock 1915.2 MHz), CSIPHY2, settle count 25
+- Lens AK7377 at 0x0c, codes 622 to 3725. Stabiliser DW9781C not driven
+- Stock modes: 8192x6144, 4096x3072 (30 and more), 4096x2304, 8192x4608, 1920x1080
+- Settings: private/ov50a.bin made by camera/ov-settings.py. Do not publish
+- S5KJN1 stock file has only the two modes mainline has
+- CONFIRMED (image 10, reported as "it works", output not seen): the main camera over C-PHY
+
+## Selfie camera OV60A (from the stock files)
+
+- 0x36 on CCI1 master 1, id 0x6041 at 0x300b, BGGR, three C-PHY trios at
+  0.9975 Gsymbol/s in the 4576x3296 mode (pixel clock 684 MHz), CSIPHY4,
+  settle count 34, MCLK4, reset gpio108, standby gpio206, no focus motor
+- vio L3J 1.8 V, vdig L2J 1.104 V, vana L5J 2.856 V
+- CONFIRMED (image 11): the selfie camera works, upright question not answered, colours "weird". If red and blue are swapped the order is RGGB, not BGGR
+
+## State on 2026-12-29
+
+- Boot image 12 starts and runs on the phone. NOT tested: microphones
+  (luma/bin/mic-test) and auto-rotate (luma/bin/sensors-setup was never run,
+  so the sensor DSP has not been started)
+- Bluetooth pairs but drops, cause unknown. Sleep and CPU idle states are off

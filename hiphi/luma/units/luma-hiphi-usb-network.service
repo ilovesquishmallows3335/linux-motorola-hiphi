@@ -1,0 +1,9 @@
+[Unit]
+Description=Motorola Edge 30 Pro: network over the USB cable
+ConditionPathExists=/sys/class/net/usb0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/ip addr replace 172.16.42.1/24 dev usb0
+ExecStart=/usr/sbin/ip link set usb0 up

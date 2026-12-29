@@ -1,0 +1,20 @@
+#!/bin/sh
+# Records six seconds and plays them back. Lists what each microphone heard.
+u=$(id -nu 1000); W=/home/luma/mic-test.wav
+a() { runuser -u "$u" -- env XDG_RUNTIME_DIR=/run/user/1000 "$@"; }
+{
+echo "== sound system"; uname -r; a wpctl status | sed -n '/Audio/,/Video/p' | grep -A3 -E 'Sources|Sinks'
+cat /proc/asound/pcm; grep l6c /sys/kernel/debug/regulator/regulator_summary | head -n 1
+echo "== SPEAK NOW, six seconds"
+a timeout 6 pw-record --rate 48000 --channels 2 --format s16 $W
+python3 - $W <<'P'
+import array, sys, wave
+w = wave.open(sys.argv[1]); d = array.array('h', w.readframes(w.getnframes()))
+for n, c in (('bottom', d[0::2]), ('top', d[1::2])):
+    if not c: print(n, 'nothing recorded'); continue
+    m = sum(c) / len(c); print(n, 'microphone: loudest', max(abs(int(x - m)) for x in c), 'average', round((sum((x - m) ** 2 for x in c) / len(c)) ** .5, 1), 'samples', len(c))
+P
+echo "== playing it back"; a pw-play $W
+dmesg | grep -iE 'va-macro|q6apm|dmic' | tail -n 6
+echo "== done"
+} 2>&1 | tee /home/luma/mic-test.txt

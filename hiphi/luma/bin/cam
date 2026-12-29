@@ -1,0 +1,10 @@
+#!/bin/sh
+# Stands in for libcamera's "cam --list", which this Luma does not ship
+[ "$1" = --list ] || [ "$1" = -l ] || { echo "only --list works here" >&2; exit 1; }
+echo "Available cameras:"
+n=0
+for d in ${HIPHI_SYS:-/sys}/class/video4linux/v4l-subdev*; do
+	case "$(cat "$d/name" 2>/dev/null)" in s5kjn1*|ov50a*) w=back ;; ov60a*) w=front ;; *) continue ;; esac
+	p=$(readlink -f "$d/device/of_node") && p=/base${p##*/devicetree/base}
+	n=$((n + 1)); echo "$n: Internal $w camera ($p)"
+done

@@ -1,0 +1,16 @@
+#!/bin/sh
+# What the Camera app would run into, with libcamera's own messages
+{
+echo "== kernel"; uname -r; dmesg | grep -iE 's5kjn1|ov50a|ov60a|camss|cci|slg51|camcc|ak7375' | grep -v 'hiphi: address' | tail -n 15
+echo "== found"; sh /run/luma-hiphi/bin/cam --list
+ls -l /dev/udmabuf /dev/dma_heap/ /dev/media* /dev/dri/renderD*
+echo "== 60 pictures through libcamera"
+case "$1" in main) c=cci@ac15000/i2c-bus@0/camera@10 ;; front) c=cci@ac16000/i2c-bus@1/camera@36 ;; *) c=cci@ac16000/i2c-bus@0/camera@56 ;; esac
+s=$(date +%s%N)
+LIBCAMERA_IPA_CONFIG_PATH=/run/luma-hiphi/libcamera LIBCAMERA_LOG_LEVELS='*:INFO' timeout 25 gst-launch-1.0 -q \
+	libcamerasrc camera-name=/base/soc@0/$c ! \
+	video/x-raw,width=1600,height=1200 ! identity eos-after=60 ! fakesink 2>&1 | cut -c1-200 | tail -n 40
+echo "took $((($(date +%s%N) - s) / 1000000)) ms"
+echo "== lens"; grep -l ak7375 /sys/class/video4linux/*/name; grep -E "l6j|cam_vio" /sys/kernel/debug/regulator/regulator_summary | head -n 4
+echo "== app"; journalctl -b --no-pager 2>/dev/null | grep -iE 'hiphi:|prairie-camera|libcamera|prairie_apps|wireplumber.*(video|camera)' | tail -n 25 | cut -c1-220
+} 2>&1 | tee /home/luma/camera-why.txt

@@ -1,0 +1,21 @@
+#!/bin/sh
+# State of Bluetooth from the chip up to the sound system. Addresses are hidden.
+u=$(id -nu 1000)
+as() { runuser -u "$u" -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "$@"; }
+{
+echo "== chip"; uname -r; dmesg | grep -iE 'bluetooth|hci0|btqca' | grep -v 'Direct firmware load' | tail -n 14
+rfkill 2>/dev/null
+timeout 5 btmgmt info < /dev/null | grep -v 'name'
+echo "== services"; systemctl is-active luma-hiphi-hardware bluetooth
+journalctl -b -u luma-hiphi-hardware -u bluetooth --no-pager -o cat | tail -n 14
+echo "== controller"; timeout 5 bluetoothctl show < /dev/null | grep -E 'Power|Pair|Disco|Roles|No default'
+echo "== scanning for 15 seconds"
+timeout 20 bluetoothctl --timeout 15 scan on < /dev/null > /tmp/btscan 2>&1
+echo "devices found: $(grep -c 'NEW.*Device' /tmp/btscan)"; grep -iE 'fail|error' /tmp/btscan | head -n 3
+echo "== known devices"
+for d in $(bluetoothctl devices Paired < /dev/null | awk '/Device/ {print $2}'); do
+	bluetoothctl info "$d" < /dev/null | grep -E 'Name|Icon|Paired|Trusted|Connected|Battery'
+done
+echo "== sound"; as wpctl status | sed -n '/Audio/,/Video/p' | grep -iE 'bluez|sinks|vol' | head -n 8
+journalctl -b --no-pager -o cat | grep -iE 'spa.bluez5|bluez5' | tail -n 6
+} 2>&1 | sed -E 's/([0-9A-Fa-f]{2}[:_]){5}[0-9A-Fa-f]{2}/(address)/g' | tee /home/luma/bluetooth-why.txt

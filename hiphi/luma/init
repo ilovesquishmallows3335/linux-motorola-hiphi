@@ -1,0 +1,246 @@
+#!/bin/sh
+# Starts Luma (simplyluma.com) on the Motorola Edge 30 Pro from a disk image
+# in a file, /luma/disk.raw, on the Linux system installed on userdata.
+# Modelled on Luma's scripts/mobile/husky/initramfs/init (Apache-2.0).
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /dev/pts /run /tmp /data /sysroot
+mount -t devpts devpts /dev/pts
+mount -t tmpfs -o mode=0755,nosuid,nodev run /run
+mount -t configfs cfg /sys/kernel/config
+mkdir -p /run/luma /run/luma-hiphi
+
+say() {
+	echo "luma-hiphi: $*" > /dev/kmsg
+	echo "luma-hiphi: $*" > /dev/tty0 2>/dev/null
+}
+
+# See initramfs/init: the speakers are lost once these are suspended
+for d in 3250000.soundwire 3240000.codec 33f0000.codec 3440000.pinctrl; do
+	c=/sys/bus/platform/devices/$d/power/control
+	[ -e $c ] && echo on > $c
+done
+
+usb() {
+	G=/sys/kernel/config/usb_gadget/g1
+	mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409
+	echo 0x1d6b > $G/idVendor; echo 0x0104 > $G/idProduct
+	echo hiphi > $G/strings/0x409/serialnumber
+	echo "Luma on hiphi" > $G/strings/0x409/product
+	mkdir -p $G/functions/acm.0 $G/functions/ncm.0
+	echo 02:00:00:00:00:01 > $G/functions/ncm.0/dev_addr
+	echo 02:00:00:00:00:02 > $G/functions/ncm.0/host_addr
+	ln -s $G/functions/ncm.0 $G/functions/acm.0 $G/configs/c.1/
+	n=0
+	while [ $n -lt 40 ]; do
+		udc=$(ls /sys/class/udc | head -n1)
+		[ -n "$udc" ] && echo "$udc" > $G/UDC && return
+		n=$((n + 1)); sleep 0.5
+	done
+}
+usb &
+
+# Nothing on the phone is at risk when this fails: leave a shell on the USB
+# serial port and the reason on the screen.
+fallback() {
+	say "FAILED: $*"
+	say "Hold Power and Volume Down for fastboot. A shell is on the USB port."
+	while :; do
+		for t in /dev/ttyGS0 /dev/ttyAMA0; do
+			[ -c $t ] && setsid sh -l < $t > $t 2>&1
+		done
+		sleep 1
+	done
+}
+
+part() {
+	for u in /sys/class/block/*/uevent; do
+		grep -qx "PARTNAME=$1" "$u" || continue
+		echo "/dev/$(sed -n 's/^DEVNAME=//p' "$u")"
+		return 0
+	done
+	return 1
+}
+
+say "starting, kernel $(uname -r)"
+n=0
+until userdata=$(part userdata) && [ -b "$userdata" ]; do
+	n=$((n + 1)); [ $n -lt 100 ] || fallback "no userdata partition"
+	sleep 0.1
+done
+
+# Only userdata is ever written, like in the other hiphi images
+keep=${userdata##*/}
+for d in /sys/class/block/sd*; do
+	n=${d##*/}
+	[ "$n" = "$keep" ] || [ -d "$d/$keep" ] || blockdev --setro "/dev/$n"
+done
+
+check() {
+	e2fsck -p "$1" > /dev/kmsg 2>&1
+	[ $? -lt 4 ] || say "$2 has errors that need e2fsck"
+}
+
+# --- the disk image ---------------------------------------------------------
+data=/run/luma-hiphi/data
+mkdir -p $data
+check "$userdata" "the storage"
+mount -t ext4 -o noatime "$userdata" $data || fallback "cannot mount userdata"
+disk=$data/luma/disk.raw
+[ -f $disk ] || fallback "no /luma/disk.raw on the phone's storage"
+loop=$(losetup -f) && losetup -o $((481 * 1024 * 1024)) "$loop" $disk ||
+	fallback "cannot open the disk image"
+check "$loop" "Luma"
+mount -t ext4 -o noatime "$loop" /sysroot || fallback "cannot mount LumaRoot"
+
+. /luma/ostree-boot.sh
+luma_ostree_resolve /sysroot || fallback "no usable system in the disk image"
+luma_ostree_apply /sysroot "$(cat /proc/cmdline)" || fallback "cannot select $LUMA_OSTREE_DEPLOY"
+deploy=/sysroot/ostree/$LUMA_OSTREE_DEPLOY
+say "system $LUMA_OSTREE_DEPLOY"
+
+# greenboot counts failed starts here, and only GRUB would create it
+grubenv=/sysroot/boot/grub2/grubenv
+if [ ! -f $grubenv ]; then
+	mkdir -p -m 0700 ${grubenv%/*}
+	luma_grubenv_set $grubenv || say "cannot create grubenv"
+fi
+
+# An absolute link in the deployment is relative to it, not to this initramfs
+in_deploy() {
+	p=$1 n=0
+	while [ -L "$p" ] && [ $n -lt 8 ]; do
+		l=$(readlink "$p")
+		case "$l" in /*) p=$deploy$l ;; *) p=${p%/*}/$l ;; esac
+		n=$((n + 1))
+	done
+	echo "$p"
+}
+loader=$(in_deploy "$deploy/usr/lib/ld-linux-aarch64.so.1")
+[ -e "$loader" ] || loader=$(in_deploy "$deploy/usr/lib64/ld-linux-aarch64.so.1")
+[ -e "$loader" ] || fallback "no dynamic loader"
+run() { "$loader" --library-path "$deploy/usr/lib64:$deploy/usr/lib" "$@"; }
+
+# /luma/disk.raw is made bigger than the image: let the filesystem fill it.
+# The partition table inside is not used here and stays as it is.
+run "$(in_deploy "$deploy/usr/bin/resize2fs")" "$loop" > /dev/kmsg 2>&1 ||
+	say "could not grow the filesystem"
+
+mkdir -p /usr/lib/ostree /etc/ostree
+cp "$deploy/usr/lib/ostree/prepare-root.conf" /usr/lib/ostree/ 2>/dev/null
+cp "$deploy/etc/ostree/prepare-root.conf" /etc/ostree/ 2>/dev/null
+run "$deploy/usr/lib/ostree/ostree-prepare-root" /sysroot > /run/luma/prepare-root.log 2>&1
+rc=$?
+cat /run/luma/prepare-root.log > /dev/kmsg
+[ $rc = 0 ] || fallback "ostree-prepare-root"
+[ -x /sysroot/usr/lib/systemd/systemd ] || fallback "no systemd"
+
+# --- drivers and firmware ------------------------------------------------------
+# /usr is read-only, so put this kernel's modules over the generic ones
+cp -a /luma/modules /luma/firmware /luma/bin /run/luma-hiphi/
+mount -o bind /run/luma-hiphi/modules /sysroot/usr/lib/modules ||
+	fallback "cannot install the drivers"
+fw=/run/luma-hiphi/firmware/qcom/sm8450/motorola/hiphi mnt=/run/luma-hiphi/mnt
+mkdir -p $fw $mnt
+for name in a730_zap adsp; do
+	for p in modem_a modem_b; do
+		d=$(part $p) || continue
+		mount -t ext4 -o ro,noload "$d" $mnt 2>/dev/null ||
+			mount -t erofs -o ro "$d" $mnt 2>/dev/null ||
+			mount -t vfat -o ro "$d" $mnt 2>/dev/null || continue
+		cp $mnt/image/$name.* $mnt/firmware/$name.* $fw/ 2>/dev/null
+		umount $mnt
+		ls $fw/$name.* > /dev/null 2>&1 && break
+	done
+done
+[ -f $fw/a730_zap.mbn ] || cp $fw/a730_zap.mdt $fw/a730_zap.mbn 2>/dev/null
+echo -n /run/luma-hiphi/firmware > /sys/module/firmware_class/parameters/path
+
+# --- settings for this phone, for this start only -------------------------------
+S=/run/systemd
+mkdir -p $S/system/multi-user.target.wants $S/system.conf.d $S/user.conf.d \
+	$S/logind.conf.d $S/sleep.conf.d /run/modprobe.d /run/environment.d \
+	/run/NetworkManager/conf.d
+cp /luma/handheld/logind-handheld.conf $S/logind.conf.d/50-luma-handheld.conf
+printf '[Sleep]\nAllowSuspend=no\nAllowHibernation=no\nAllowHybridSleep=no\nAllowSuspendThenHibernate=no\n' \
+	> $S/sleep.conf.d/50-luma-hiphi.conf
+echo LUMA_DEVICE_CLASS=handheld > /run/environment.d/90-luma-handheld.conf
+echo handheld > /sysroot/etc/luma-device-class
+# The GPU only starts with firmware from this phone. The kernel's nc_fix keeps
+# its images from getting scrambled; /etc/luma/hiphi-safe-graphics brings back
+# the slower settings from before that.
+gpu=
+[ -e /sysroot/etc/luma/hiphi-safe-graphics ] &&
+	gpu="MUTTER_DEBUG_USE_KMS_MODIFIERS=0 FD_MESA_DEBUG=noubwc,notile TU_DEBUG=noubwc GSK_RENDERER=ngl"
+[ -f $fw/a730_zap.mbn ] || gpu="LIBGL_ALWAYS_SOFTWARE=1"
+if [ -n "$gpu" ]; then
+	printf '[Manager]\nDefaultEnvironment=%s\n' "$gpu" > $S/system.conf.d/50-luma-hiphi.conf
+	cp $S/system.conf.d/50-luma-hiphi.conf $S/user.conf.d/
+	for v in $gpu; do echo "$v"; done > /run/environment.d/91-luma-hiphi.conf
+fi
+printf 'blacklist %s\n' qcom_q6v5_pas hci_uart > /run/modprobe.d/luma-hiphi.conf
+if [ -e /sysroot/etc/luma/hiphi-no-camera ]; then
+	printf 'blacklist %s\n' camcc_sm8450 slg51000_regulator i2c_qcom_cci s5kjn1 ov50a qcom_camss ak7375 \
+		>> /run/modprobe.d/luma-hiphi.conf
+else
+	# Colours for libcamera, memory for its software image processing, and the
+	# Camera app's list of phones. The app itself stays as it is on the disk.
+	mkdir -p /run/luma-hiphi/libcamera /run/luma-hiphi/camera /run/udev/rules.d
+	cp -r /luma/camera/simple /run/luma-hiphi/libcamera/
+	echo LIBCAMERA_IPA_CONFIG_PATH=/run/luma-hiphi/libcamera > /run/environment.d/92-luma-hiphi-camera.conf
+	echo 'SUBSYSTEM=="dma_heap", TAG+="uaccess"' > /run/udev/rules.d/70-luma-hiphi-camera.rules
+	for d in /sysroot/usr/lib/python3*/site-packages/prairie_apps; do
+		c=/run/luma-hiphi/camera
+		grep -q '^_FP6_MOUNT_ROTATIONS' $d/camera_backend.py &&
+			cat $d/camera_backend.py /luma/camera/backend.py > $c/camera_backend.py &&
+			mount -o bind $c/camera_backend.py $d/camera_backend.py
+		# Autofocus, which this libcamera lacks
+		grep -q 'def _request_refocus' $d/camera.py &&
+			cat $d/camera.py /luma/camera/focus.py > $c/camera.py &&
+			mount -o bind $c/camera.py $d/camera.py
+		# Videos are 16:9, cut out of the 4:3 preview
+		grep -q 'device.preview_height, zoom)' $d/camera_video.py &&
+			sed -e 's/device.preview_height, zoom)/device.preview_height, zoom, 16 \/ 9)/' \
+			    -e 's/video\/x-raw,width={device.preview_width},height={device.preview_height}/video\/x-raw,width={device.preview_width},height={device.preview_width * 9 \/\/ 16}/' \
+				$d/camera_video.py > $c/camera_video.py &&
+			mount -o bind $c/camera_video.py $d/camera_video.py
+	done
+fi
+# The motion sensor for auto-rotate. The phone upright reads +9.8 on y, Luma
+# expects the opposite sign.
+mkdir -p /run/udev/rules.d
+cat > /run/udev/rules.d/81-luma-hiphi-sensors.rules <<'R'
+SUBSYSTEM=="misc", KERNEL=="fastrpc-sdsp", ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-accel ssc-light ssc-compass", ENV{ACCEL_MOUNT_MATRIX}="-1, 0, 0; 0, -1, 0; 0, 0, 1", TAG+="systemd", ENV{SYSTEMD_WANTS}+="iio-sensor-proxy.service"
+R
+printf '[keyfile]\nunmanaged-devices=interface-name:usb0\n' > /run/NetworkManager/conf.d/91-luma-hiphi.conf
+for db in luma:luma-shell gdm:luma-greeter; do
+	dst=/sysroot/etc/dconf/db/${db%%:*}.d
+	mkdir -p $dst
+	cmp -s /luma/handheld/${db##*:}-handheld.dconf $dst/10-luma-handheld ||
+		cp /luma/handheld/${db##*:}-handheld.dconf $dst/10-luma-handheld
+done
+
+ucm=/run/luma-hiphi/ucm2
+mkdir -p $ucm/up $ucm/work
+cp -a /luma/ucm2/. $ucm/up/
+mount -t overlay -o lowerdir=/sysroot/usr/share/alsa/ucm2,upperdir=$ucm/up,workdir=$ucm/work \
+	overlay /sysroot/usr/share/alsa/ucm2 || say "no sound profile"
+
+cp /luma/units/* $S/system/
+for u in /luma/units/*; do
+	ln -s "../${u##*/}" "$S/system/multi-user.target.wants/${u##*/}"
+done
+# No device kit, no EFI partition, no sleep
+for u in luma-device-layer bootloader-update luma-device-boot luma-grow-root; do
+	ln -sf /dev/null $S/system/$u.service
+done
+
+say "starting the system"
+umount /dev/pts /sys/kernel/config
+for m in /dev /run /proc /sys; do
+	mount --move $m "/sysroot$m" || fallback "cannot move $m"
+done
+exec switch_root /sysroot /usr/lib/systemd/systemd

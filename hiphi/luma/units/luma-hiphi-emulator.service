@@ -1,0 +1,14 @@
+[Unit]
+Description=Motorola Edge 30 Pro: root shell in the emulator
+ConditionPathExists=/dev/ttyAMA0
+
+[Service]
+Environment=TERM=linux HOME=/root
+ExecStart=-/bin/bash -l
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/ttyAMA0
+TTYReset=yes
+Restart=always
+RestartSec=1

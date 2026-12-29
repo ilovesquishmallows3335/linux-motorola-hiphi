@@ -1,0 +1,60 @@
+#!/bin/sh
+# Once: copies the sensor chip's firmware and settings from the Android
+# partitions of this phone, starts it and shows what it measures. Android's
+# partitions are only read.
+H=/var/lib/luma-hiphi/sensors; T=$H/tmp; M=/run/luma-hiphi/sm
+O=/home/luma/sensors.txt
+if [ "$1" != go ]; then sh "$0" go 2>&1 | tee $O; chown --reference=/home/luma $O; exit; fi
+systemctl stop luma-hiphi-sensors 2>/dev/null
+rm -rf $H; mkdir -p $H/fw $H/root/sensors/config $H/root/sensors/persist/registry $H/root/socinfo $H/root/dsp/sdsp $H/root/acdb $T $M
+p() { ls /dev/disk/by-partlabel/$1 2>/dev/null; }
+echo "== firmware"
+for m in modem_a modem_b; do
+	mount -o ro $(p $m) $M 2>/dev/null || continue
+	cp $M/image/slpi.* $H/fw/ 2>/dev/null; umount $M
+	ls $H/fw/slpi.mdt > /dev/null 2>&1 && echo "from $m: $(ls $H/fw | wc -l) files" && break
+done
+echo "== settings"
+for v in vendor_a vendor_b; do
+	lpunpack -p $v $(p super) $T > /dev/null 2>&1; [ -s $T/$v.img ] || continue
+	mount -o ro,loop $T/$v.img $M && {
+		cp $M/etc/sensors/config/*.json $H/root/sensors/config/
+		cp $M/etc/sensors/sns_reg_config $H/root/sensors/sns_reg.conf
+		umount $M
+	}
+	rm -f $T/$v.img; ls $H/root/sensors/config | grep -q json && echo "from $v: $(ls $H/root/sensors/config | wc -l) files" && break
+done
+grep -v '^#' $H/root/sensors/sns_reg.conf | head -n 24
+echo "== calibration of this phone"
+mount -o ro,noload $(p persist) $M && {
+	cp $M/sensors/registry/registry/* $H/root/sensors/persist/registry/ 2>/dev/null
+	cp $M/sensors/registry/sns_reg_version $H/root/sensors/persist/ 2>/dev/null
+	umount $M
+}
+ln -sfn persist/registry $H/root/sensors/registry
+echo "$(ls $H/root/sensors/persist/registry | wc -l) files, version: $(head -c 80 $H/root/sensors/persist/sns_reg_version 2>/dev/null | tr -d '\0')"
+echo "== phone"
+s=$H/root/socinfo; cp /sys/devices/soc0/* $s/ 2>/dev/null
+[ -s $s/soc_id ] || echo 457 > $s/soc_id
+[ -s $s/hw_platform ] || echo MTP > $s/hw_platform
+[ -s $s/platform_subtype ] || echo Unknown > $s/platform_subtype
+[ -s $s/platform_subtype_id ] || echo 0 > $s/platform_subtype_id
+[ -s $s/platform_version ] || echo 0 > $s/platform_version
+[ -s $s/revision ] || echo 1.0 > $s/revision
+for f in soc_id hw_platform platform_subtype_id platform_version revision; do echo "$f $(head -c 40 $s/$f)"; done
+grep -hoE '"hw_platform"[^]]*\]' $H/root/sensors/config/*.json | tr -d ' \n\t' | sed 's/"hw_platform"/\n/g' | sort | uniq -c | sort -rn | head -n 6; echo
+rmdir $T
+if ls $H/fw/slpi.mdt > /dev/null 2>&1 && ls $H/root/sensors/config | grep -q json; then
+	touch $H/ready; sync
+	echo "== starting"; systemctl restart luma-hiphi-sensors
+	sleep 40
+	systemctl is-active luma-hiphi-sensors
+	journalctl -u luma-hiphi-sensors -b --no-pager -o cat | tail -n 25 | cut -c1-160
+	dmesg | grep -iE 'slpi|2400000|sns_' | tail -n 12 | cut -c1-170
+	systemctl restart iio-sensor-proxy; sleep 3
+	echo "== motion sensor"; timeout 15 ssccli --sensor accelerometer --timeout 8 2>&1 | head -n 6
+	timeout 8 monitor-sensor 2>&1 | head -n 12
+else
+	echo "SOMETHING IS MISSING, not started"
+fi
+echo "== done"

@@ -1,0 +1,22 @@
+#!/bin/sh
+# Starts what cannot be left to udev. Wi-Fi and Bluetooth share a chip, and
+# the Bluetooth side has no address of its own.
+ls /run/luma-hiphi/firmware/qcom/sm8450/motorola/hiphi/adsp.* > /dev/null 2>&1 &&
+	modprobe -a qcom_pd_mapper qrtr_smd pmic_glink qcom_battmgr qcom_q6v5_pas
+n=0
+while [ $n -lt 30 ] && ! ls -d /sys/class/net/wl* > /dev/null 2>&1; do
+	n=$((n + 1)); sleep 1
+done
+modprobe hci_uart
+f=/var/lib/luma-hiphi/bt-addr
+if ! grep -qs '^02:' $f; then
+	mkdir -p ${f%/*}
+	od -An -N5 -tx1 /dev/urandom | tr a-f A-F | sed 's/ /:/g; s/^/02/' > $f
+fi
+n=0
+while [ $n -lt 30 ]; do
+	timeout 5 btmgmt -i 0 info < /dev/null 2>/dev/null | grep -q 'addr [0-9A-F]' && exit 0
+	timeout 5 btmgmt -i 0 public-addr "$(cat $f)" < /dev/null > /dev/null 2>&1 && exit 0
+	n=$((n + 1)); sleep 1
+done
+echo "Bluetooth got no address"

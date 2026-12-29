@@ -3,7 +3,9 @@
 Goal: postmarketOS (renamed Nura in 2026) with Plasma Mobile on a mainline kernel.
 Everything outside this folder is the Linux kernel; this folder has the rest.
 
-**Status:** Plasma Mobile runs on a real phone with GPU acceleration.
+**Status:** runs on a real phone with full GPU acceleration, Wi-Fi, speakers and
+three cameras. The system used last is Luma, see "Luma" below; the postmarketOS
+parts are older and were not tried again with this kernel.
 
 ## Running it
 
@@ -37,15 +39,17 @@ regions the bootloader reported.
 | CPU, RAM, UFS storage, buttons, USB 2.0 | Working |
 | Screen | Working |
 | Touch | Working |
-| GPU | Working, with linear images only |
+| GPU | Working. Start with `msm.enable_preemption=0`, see below |
 | CPU cache and memory scaling | Working |
 | Wi-Fi | Works with firmware 3.6510.41; .45 never finishes loading |
-| Bluetooth | Pairs and plays audio; one connection drop is unexplained |
+| Bluetooth | Pairs, but the connection to a headset keeps dropping, cause unknown |
 | Battery status, charging | Working, with the phone's own ADSP firmware |
 | Speakers | Work, with their link kept awake; no speaker protection, so volume is capped |
-| Microphones | Enabled, untested |
+| Microphones | Enabled with a UCM profile, untested |
+| Cameras | Main (OV50A), ultrawide (S5KJN1) and selfie (OV60A, colours off) work with libcamera; autofocus on the rear ones is done by the app. Depth camera and stabiliser not used |
+| Motion and light sensors | Prepared (`luma/bin/sensors-setup`), never run |
 | Waydroid | Starts; storage needs `waydroid/remove-omx.py`, which is unconfirmed on the phone |
-| Modem, cameras, sensors, suspend | Not started |
+| Modem, suspend, CPU idle states | Not started, sleep is switched off |
 
 Phones with either Csot panel need another panel driver.
 
@@ -62,6 +66,40 @@ system are in `hiphi/out/modules`.
 The two kernel commits marked DEBUG only add logging and knobs that were used
 to find the Wi-Fi firmware problem.
 
+## GPU: scrambled images
+
+While the Adreno 730 works, RB, SP and GRAS lose the memory layout the kernel
+gave them, probably with every preemption, and images come out scrambled. The
+driver sets it again in front of each submit (`msm.nc_fix`), and
+`msm.enable_preemption=0` prevents what is left. `tests/gputest.py` checks it.
+
+## Cameras
+
+The main and selfie cameras need register settings that belong to Motorola and
+are not here. Make them from your own phone's `vendor/lib64/camera`:
+
+    cd hiphi/camera; mkdir -p ../private
+    ./ov-settings.py ov50a com.qti.sensormodule.mot_hiphi_ov50a_sunny.bin ../private/ov50a.bin
+    ./ov-settings.py ov60a com.qti.sensormodule.mot_hiphi_ov60a_qtech.bin ../private/ov60a.bin
+
+They go where the kernel looks for firmware. **Without them these two sensors do
+not start, and then the ultrawide does not either**, because the receiver waits
+for all three. Leave their nodes out of the device tree in that case. Do not
+share the files, or boot images that contain them.
+
+## Luma
+
+`luma/` starts [Luma](https://simplyluma.com)'s ARM nightly 20261228.2 with this
+kernel. The system on the disk stays as it is, `luma/init` adds the rest at each
+start. Updates of Luma are untested.
+
+    hiphi/luma/build-tools.sh
+    hiphi/luma/build-boot.sh <kernel tree> <modules, with depmod run> \
+        <github.com/SimplyLuma/luma checkout> <arm64 static busybox> \
+        <arm64 static e2fsck> <out.img>
+
+`luma/setup.sh` downloads Luma on a phone that runs the installed postmarketOS.
+
 ## Not in the kernel
 
 - `initramfs/init` keeps the speaker link awake through sysfs. Without that the
@@ -73,5 +111,7 @@ to find the Wi-Fi firmware problem.
 
 ## Credits
 
-Motorola's published device trees, and the Xiaomi 12 (cupid), Xiaomi 13 (fuxi)
+Motorola's published device trees and camera kernel (C-PHY settings), Luma's
+Fairphone 6 work, [sm-x800-linux](https://github.com/aaronsb/sm-x800-linux) (camera
+receiver, sensors, microphones), and the Xiaomi 12 (cupid), Xiaomi 13 (fuxi)
 and Galaxy Tab S8+ mainline ports.

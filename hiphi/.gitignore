@@ -1,2 +1,6 @@
 /out/
 __pycache__/
+# Motorola data, made from your own phone
+/private/
+/luma/bin/camgrab
+/luma/bin/hexagonrpcd

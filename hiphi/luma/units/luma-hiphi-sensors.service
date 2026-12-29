@@ -1,0 +1,10 @@
+[Unit]
+Description=Motorola Edge 30 Pro: motion and light sensors
+ConditionPathExists=/var/lib/luma-hiphi/sensors/ready
+After=luma-hiphi-hardware.service
+
+[Service]
+Type=exec
+ExecStart=/bin/sh /run/luma-hiphi/bin/sensors-start
+ExecStartPost=/bin/sh -c 'sleep 25; systemctl --no-block restart iio-sensor-proxy'
+TimeoutStartSec=90
