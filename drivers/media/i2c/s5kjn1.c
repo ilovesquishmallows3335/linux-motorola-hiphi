@@ -1138,10 +1138,24 @@ static const struct media_entity_operations s5kjn1_subdev_entity_ops = {
 
 static int s5kjn1_identify_sensor(struct s5kjn1 *s5kjn1)
 {
+	/* The address depends on how a module is strapped, try the known ones */
+	static const u8 addrs[] = { 0x56, 0x2d, 0x10, 0x20, 0x3d, 0x5a, 0x1a, 0x36 };
+	struct i2c_client *client = to_i2c_client(s5kjn1->dev);
+	unsigned short dt_addr = client->addr;
 	u64 val;
-	int ret;
+	int i, ret;
 
 	ret = cci_read(s5kjn1->regmap, S5KJN1_REG_CHIP_ID, &val, NULL);
+	for (i = 0; i < ARRAY_SIZE(addrs) && (ret || val != S5KJN1_CHIP_ID); i++) {
+		client->addr = addrs[i];
+		ret = cci_read(s5kjn1->regmap, S5KJN1_REG_CHIP_ID, &val, NULL);
+		dev_info(s5kjn1->dev, "hiphi: address %#x: error %d, id %#llx\n",
+			 addrs[i], ret, ret ? 0 : val);
+	}
+	if (ret || val != S5KJN1_CHIP_ID)
+		client->addr = dt_addr;
+	else
+		dev_info(s5kjn1->dev, "hiphi: sensor found at address %#x\n", client->addr);
 	if (ret) {
 		dev_err(s5kjn1->dev, "failed to read chip id: %d\n", ret);
 		return ret;
