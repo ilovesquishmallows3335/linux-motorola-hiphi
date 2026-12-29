@@ -3594,8 +3594,8 @@ static const struct resources_icc icc_res_sm8450[] = {
 	},
 	{
 		.name = "hf_0_mnoc",
-		.icc_bw_tbl.avg = 2097152,
-		.icc_bw_tbl.peak = 2097152,
+		.icc_bw_tbl.avg = 4194304,
+		.icc_bw_tbl.peak = 4194304,
 	},
 };
 
@@ -5606,11 +5606,10 @@ static int camss_parse_endpoint_node(struct device *dev,
 	if (ret)
 		return ret;
 
-	/*
-	 * Most SoCs support both D-PHY and C-PHY standards, but currently only
-	 * D-PHY is supported in the driver.
-	 */
-	if (vep.bus_type != V4L2_MBUS_CSI2_DPHY) {
+	/* Most SoCs support C-PHY too, but it is only written down for SM8450 */
+	if (vep.bus_type != V4L2_MBUS_CSI2_DPHY &&
+	    !(vep.bus_type == V4L2_MBUS_CSI2_CPHY &&
+	      ((struct camss *)dev_get_drvdata(dev))->res->version == CAMSS_8450)) {
 		dev_err(dev, "Unsupported bus type %d\n", vep.bus_type);
 		return -EINVAL;
 	}
@@ -5618,8 +5617,11 @@ static int camss_parse_endpoint_node(struct device *dev,
 	csd->interface.csiphy_id = vep.base.port;
 
 	mipi_csi2 = &vep.bus.mipi_csi2;
-	lncfg->clk.pos = mipi_csi2->clock_lane;
-	lncfg->clk.pol = mipi_csi2->lane_polarities[0];
+	lncfg->phy_cfg = vep.bus_type;
+	if (lncfg->phy_cfg == V4L2_MBUS_CSI2_DPHY) {
+		lncfg->clk.pos = mipi_csi2->clock_lane;
+		lncfg->clk.pol = mipi_csi2->lane_polarities[0];
+	}
 	lncfg->num_data = mipi_csi2->num_data_lanes;
 
 	lncfg->data = devm_kzalloc_objs(dev, *lncfg->data, lncfg->num_data);

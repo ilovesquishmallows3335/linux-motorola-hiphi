@@ -542,12 +542,67 @@
 	status = "okay";
 
 	ports {
+		port@2 {
+			csiphy2_ep: endpoint {
+				data-lanes = <0 1 2>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				remote-endpoint = <&cam_main_ep>;
+			};
+		};
+
 		port@3 {
 			csiphy3_ep: endpoint {
 				clock-lanes = <7>;
 				data-lanes = <0 1 2 3>;
 				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
 				remote-endpoint = <&cam_uw_ep>;
+			};
+		};
+	};
+};
+
+/* CCI0 master 0: main camera OV50A on three C-PHY trios and its lens */
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c0 {
+	clock-frequency = <400000>;
+
+	cam_main_lens: lens@c {
+		/* An AK7377, which has the same registers */
+		compatible = "asahi-kasei,ak7375";
+		reg = <0x0c>;
+		vdd-supply = <&vreg_cam_main_vaf>;
+		vio-supply = <&vreg_cam_vio>;
+	};
+
+	camera@10 {
+		compatible = "ovti,ov50a";
+		reg = <0x10>;
+
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 117 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_main_default>;
+		pinctrl-names = "default";
+
+		dovdd-supply = <&vreg_cam_vio>;
+		avdd-supply = <&vreg_cam_main_avdd>;
+		dvdd-supply = <&vreg_cam_main_dvdd>;
+
+		lens-focus = <&cam_main_lens>;
+		orientation = <1>;	/* back */
+		rotation = <270>;
+
+		port {
+			cam_main_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <1 2 3>;
+				link-frequencies = /bits/ 64 <1396500000>;
+				remote-endpoint = <&csiphy2_ep>;
 			};
 		};
 	};
@@ -661,6 +716,24 @@
 		vin7-supply = <&vreg_bob>;
 
 		regulators {
+			vreg_cam_main_avdd: ldo1 {
+				regulator-name = "vreg_cam_main_avdd";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			vreg_cam_main_vaf: ldo3 {
+				regulator-name = "vreg_cam_main_vaf";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			vreg_cam_main_dvdd: ldo5 {
+				regulator-name = "vreg_cam_main_dvdd";
+				regulator-min-microvolt = <1100000>;
+				regulator-max-microvolt = <1100000>;
+			};
+
 			vreg_cam_vio: ldo7 {
 				regulator-name = "vreg_cam_vio";
 				regulator-min-microvolt = <1800000>;
@@ -855,6 +928,22 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
+	};
+
+	cam_main_default: cam-main-default-state {
+		mclk-pins {
+			pins = "gpio102";
+			function = "cam_mclk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio117";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
 	};
 
 	cam_uw_default: cam-uw-default-state {
