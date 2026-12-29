@@ -22,6 +22,7 @@ struct pwrseq_qcom_wcn_pdata {
 	size_t num_vregs;
 	unsigned int pwup_delay_ms;
 	unsigned int gpio_enable_delay_ms;
+	unsigned int wlan_first_delay_ms;
 	const struct pwrseq_target_data **targets;
 	bool has_vddio; /* separate VDD IO regulator */
 	int (*match)(struct pwrseq_device *pwrseq, struct device *dev);
@@ -215,6 +216,13 @@ static int pwrseq_qcom_wcn_wlan_enable(struct pwrseq_device *pwrseq)
 	struct pwrseq_qcom_wcn_ctx *ctx = pwrseq_device_get_drvdata(pwrseq);
 
 	pwrseq_qcom_wcn_ensure_gpio_delay(ctx);
+	/*
+	 * The WCN6855 PMU needs the supplies to settle for as long as it needs
+	 * between BT_EN and WLAN_EN if WLAN is the first one to be enabled.
+	 */
+	if (ctx->pdata->wlan_first_delay_ms &&
+	    !(ctx->bt_gpio && gpiod_get_value_cansleep(ctx->bt_gpio)))
+		msleep(ctx->pdata->wlan_first_delay_ms);
 	gpiod_set_value_cansleep(ctx->wlan_gpio, 1);
 	ctx->last_gpio_enable_jf = jiffies;
 
@@ -410,7 +418,8 @@ static const struct pwrseq_qcom_wcn_pdata pwrseq_wcn6855_of_data = {
 	.vregs = pwrseq_wcn6855_vregs,
 	.num_vregs = ARRAY_SIZE(pwrseq_wcn6855_vregs),
 	.pwup_delay_ms = 50,
-	.gpio_enable_delay_ms = 5,
+	.gpio_enable_delay_ms = 100,
+	.wlan_first_delay_ms = 100,
 	.targets = pwrseq_qcom_wcn6855_targets,
 };
 
