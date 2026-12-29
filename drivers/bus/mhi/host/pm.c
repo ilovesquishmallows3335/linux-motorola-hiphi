@@ -1337,6 +1337,14 @@ int mhi_sync_power_up(struct mhi_controller *mhi_cntrl)
 
 	ret = (MHI_IN_MISSION_MODE(mhi_cntrl->ee)) ? 0 : -ETIMEDOUT;
 	if (ret)
+		dev_err(&mhi_cntrl->mhi_dev->dev,
+			"power up timed out: host EE %s, device EE %s, host state %s, device state %s, PM state %s\n",
+			TO_MHI_EXEC_STR(mhi_cntrl->ee),
+			TO_MHI_EXEC_STR(mhi_get_exec_env(mhi_cntrl)),
+			mhi_state_str(mhi_cntrl->dev_state),
+			mhi_state_str(mhi_get_mhi_state(mhi_cntrl)),
+			to_mhi_pm_state_str(mhi_cntrl->pm_state));
+	if (ret)
 		mhi_power_down(mhi_cntrl, false);
 
 	return ret;
