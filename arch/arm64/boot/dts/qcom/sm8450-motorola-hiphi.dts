@@ -520,6 +520,27 @@
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
+		vreg_l2j_1p1: ldo2 {
+			regulator-name = "vreg_l2j_1p1";
+			regulator-min-microvolt = <1104000>;
+			regulator-max-microvolt = <1104000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l3j_1p8: ldo3 {
+			regulator-name = "vreg_l3j_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l5j_2p856: ldo5 {
+			regulator-name = "vreg_l5j_2p856";
+			regulator-min-microvolt = <2856000>;
+			regulator-max-microvolt = <2856000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
 		vreg_l6j_2p8: ldo6 {
 			regulator-name = "vreg_l6j_2p8";
 			regulator-min-microvolt = <2800000>;
@@ -556,6 +577,14 @@
 				data-lanes = <0 1 2 3>;
 				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
 				remote-endpoint = <&cam_uw_ep>;
+			};
+		};
+
+		port@4 {
+			csiphy4_ep: endpoint {
+				data-lanes = <0 1 2>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				remote-endpoint = <&cam_front_ep>;
 			};
 		};
 	};
@@ -652,6 +681,41 @@
 				data-lanes = <1 2 3 4>;
 				link-frequencies = /bits/ 64 <700000000>;
 				remote-endpoint = <&csiphy3_ep>;
+			};
+		};
+	};
+};
+
+/* CCI1 master 1: selfie camera OV60A, fixed focus */
+&cci1_i2c1 {
+	clock-frequency = <400000>;
+
+	camera@36 {
+		compatible = "ovti,ov60a";
+		reg = <0x36>;
+
+		clocks = <&camcc CAM_CC_MCLK4_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK4_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 108 GPIO_ACTIVE_LOW>;
+		standby-gpios = <&tlmm 206 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_front_default>;
+		pinctrl-names = "default";
+
+		dovdd-supply = <&vreg_l3j_1p8>;
+		avdd-supply = <&vreg_l5j_2p856>;
+		dvdd-supply = <&vreg_l2j_1p1>;
+
+		orientation = <0>;	/* front */
+		rotation = <90>;
+
+		port {
+			cam_front_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <1 2 3>;
+				link-frequencies = /bits/ 64 <498750000>;
+				remote-endpoint = <&csiphy4_ep>;
 			};
 		};
 	};
@@ -928,6 +992,22 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
+	};
+
+	cam_front_default: cam-front-default-state {
+		mclk-pins {
+			pins = "gpio104";
+			function = "cam_mclk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio108", "gpio206";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
 	};
 
 	cam_main_default: cam-main-default-state {

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * OmniVision OV50A 50 megapixel sensor on three C-PHY trios.
+ * OmniVision OV50A and OV60A, 50 and 60 megapixel sensors on three C-PHY trios.
  *
  * The register settings are not in here: they are the vendor's and come from
- * the file ov50a.bin, made from the phone's own camera configuration:
+ * the files ov50a.bin and ov60a.bin, made from the phone's own camera
+ * configuration:
  *
- *   char magic[8] "OV50A-1\0"; le16 number of init registers, number of modes;
+ *   char magic[8] "OV50A-1\0" or "OV60A-1\0"; le16 number of init registers, number of modes;
  *   for each mode le16 width, height, line length, frame length, registers;
  *   then all the registers, init first, each le16 address and u8 value.
  */
@@ -26,7 +27,6 @@
 #include <media/v4l2-fwnode.h>
 
 #define OV50A_REG_CHIP_ID	CCI_REG16(0x300b)
-#define OV50A_CHIP_ID		0x5041
 #define OV50A_REG_STREAM	CCI_REG8(0x0100)
 #define OV50A_REG_SW_RESET	0x0103
 #define OV50A_REG_EXPOSURE	CCI_REG24(0x3500)
@@ -34,19 +34,34 @@
 #define OV50A_REG_VTS		CCI_REG16(0x380e)
 
 #define OV50A_MCLK		(24 * HZ_PER_MHZ)
-/* 2.793 Gsymbol/s a trio, V4L2 counts half of that */
-#define OV50A_LINK_FREQ		1396500000ULL
-#define OV50A_PIXEL_RATE	1915200000ULL
-/* What the line length counts */
-#define OV50A_SCLK		75000000ULL
 #define OV50A_EXPOSURE_MARGIN	32
-#define OV50A_WIDTH		8192
-#define OV50A_HEIGHT		6144
 #define OV50A_BURST		8
 
 static const char * const ov50a_supplies[] = { "avdd", "dvdd", "dovdd" };
 
-static const s64 ov50a_link_freqs[] = { OV50A_LINK_FREQ };
+struct ov50a_model {
+	const char *name, *settings, *magic;
+	u32 chip_id;
+	u32 code;
+	u32 width, height;	/* all pixels, the modes bin 2x2 */
+	s64 link_freq;		/* half of a trio's symbol rate */
+	u64 pixel_rate;
+	u32 sclk;		/* what the line length counts */
+};
+
+static const struct ov50a_model ov50a_model = {
+	.name = "ov50a", .settings = "ov50a.bin", .magic = "OV50A-1",
+	.chip_id = 0x5041, .code = MEDIA_BUS_FMT_SRGGB10_1X10,
+	.width = 8192, .height = 6144,
+	.link_freq = 1396500000, .pixel_rate = 1915200000, .sclk = 75000000,
+};
+
+static const struct ov50a_model ov60a_model = {
+	.name = "ov60a", .settings = "ov60a.bin", .magic = "OV60A-1",
+	.chip_id = 0x6041, .code = MEDIA_BUS_FMT_SBGGR10_1X10,
+	.width = 9152, .height = 6592,
+	.link_freq = 498750000, .pixel_rate = 684000000, .sclk = 120000000,
+};
 
 struct ov50a_mode {
 	u32 width, height, hts, vts;
@@ -56,11 +71,12 @@ struct ov50a_mode {
 
 struct ov50a {
 	struct device *dev;
+	const struct ov50a_model *model;
 	struct regmap *regmap;
 	struct v4l2_subdev sd;
 	struct media_pad pad;
 	struct clk *mclk;
-	struct gpio_desc *reset;
+	struct gpio_desc *reset, *standby;
 	struct regulator_bulk_data supplies[ARRAY_SIZE(ov50a_supplies)];
 	struct v4l2_ctrl_handler ctrls;
 	struct v4l2_ctrl *exposure, *vblank, *hblank;
@@ -113,14 +129,14 @@ static int ov50a_load_settings(struct ov50a *ov50a)
 	unsigned int i;
 	int ret;
 
-	ret = request_firmware(&ov50a->fw, "ov50a.bin", ov50a->dev);
+	ret = request_firmware(&ov50a->fw, ov50a->model->settings, ov50a->dev);
 	if (ret)
 		return dev_err_probe(ov50a->dev, ret, "no register settings\n");
 
 	p = ov50a->fw->data;
 	end = p + ov50a->fw->size;
 	ret = -EINVAL;
-	if (ov50a->fw->size < 12 || memcmp(p, "OV50A-1", 8))
+	if (ov50a->fw->size < 12 || memcmp(p, ov50a->model->magic, 8))
 		goto bad;
 	ov50a->num_init = get_unaligned_le16(p + 8);
 	ov50a->num_modes = get_unaligned_le16(p + 10);
@@ -159,9 +175,9 @@ bad:
 }
 
 /* A line in units of the pixel rate, less the picture */
-static u32 ov50a_hblank(const struct ov50a_mode *mode)
+static u32 ov50a_hblank(const struct ov50a *ov50a, const struct ov50a_mode *mode)
 {
-	return (u32)div64_u64(mode->hts * OV50A_PIXEL_RATE, OV50A_SCLK) - mode->width;
+	return (u32)div_u64(mode->hts * ov50a->model->pixel_rate, ov50a->model->sclk) - mode->width;
 }
 
 static int ov50a_set_ctrl(struct v4l2_ctrl *ctrl)
@@ -206,16 +222,17 @@ static int ov50a_init_controls(struct ov50a *ov50a)
 	const struct ov50a_mode *mode = ov50a->mode;
 	struct v4l2_fwnode_device_properties props;
 	struct v4l2_ctrl *ctrl;
-	u32 vblank = mode->vts - mode->height, hblank = ov50a_hblank(mode);
+	u32 vblank = mode->vts - mode->height, hblank = ov50a_hblank(ov50a, mode);
 	int ret;
 
 	v4l2_ctrl_handler_init(h, 8);
 	ctrl = v4l2_ctrl_new_int_menu(h, &ov50a_ctrl_ops, V4L2_CID_LINK_FREQ, 0, 0,
-				      ov50a_link_freqs);
+				      &ov50a->model->link_freq);
 	if (ctrl)
 		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
-	v4l2_ctrl_new_std(h, &ov50a_ctrl_ops, V4L2_CID_PIXEL_RATE, OV50A_PIXEL_RATE,
-			  OV50A_PIXEL_RATE, 1, OV50A_PIXEL_RATE);
+	v4l2_ctrl_new_std(h, &ov50a_ctrl_ops, V4L2_CID_PIXEL_RATE,
+			  ov50a->model->pixel_rate, ov50a->model->pixel_rate, 1,
+			  ov50a->model->pixel_rate);
 	ov50a->hblank = v4l2_ctrl_new_std(h, &ov50a_ctrl_ops, V4L2_CID_HBLANK, hblank, hblank,
 					  1, hblank);
 	if (ov50a->hblank)
@@ -276,9 +293,10 @@ static int ov50a_disable_streams(struct v4l2_subdev *sd, struct v4l2_subdev_stat
 	return ret;
 }
 
-static void ov50a_fill_format(const struct ov50a_mode *mode, struct v4l2_mbus_framefmt *fmt)
+static void ov50a_fill_format(const struct ov50a *ov50a, const struct ov50a_mode *mode,
+			      struct v4l2_mbus_framefmt *fmt)
 {
-	fmt->code = MEDIA_BUS_FMT_SRGGB10_1X10;
+	fmt->code = ov50a->model->code;
 	fmt->width = mode->width;
 	fmt->height = mode->height;
 	fmt->field = V4L2_FIELD_NONE;
@@ -297,13 +315,13 @@ static int ov50a_set_format(struct v4l2_subdev *sd, const struct v4l2_subdev_cli
 
 	mode = v4l2_find_nearest_size(ov50a->modes, ov50a->num_modes, width, height,
 				      fmt->format.width, fmt->format.height);
-	ov50a_fill_format(mode, &fmt->format);
+	ov50a_fill_format(ov50a, mode, &fmt->format);
 	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY || mode == ov50a->mode)
 		return 0;
 
 	ov50a->mode = mode;
-	hblank = ov50a_hblank(mode);
+	hblank = ov50a_hblank(ov50a, mode);
 	vblank = mode->vts - mode->height;
 	__v4l2_ctrl_modify_range(ov50a->hblank, hblank, hblank, 1, hblank);
 	__v4l2_ctrl_modify_range(ov50a->vblank, vblank, 0xfff0 - mode->height, 1, vblank);
@@ -317,7 +335,7 @@ static int ov50a_enum_mbus_code(struct v4l2_subdev *sd, struct v4l2_subdev_state
 {
 	if (code->index)
 		return -EINVAL;
-	code->code = MEDIA_BUS_FMT_SRGGB10_1X10;
+	code->code = to_ov50a(sd)->model->code;
 
 	return 0;
 }
@@ -327,7 +345,7 @@ static int ov50a_enum_frame_size(struct v4l2_subdev *sd, struct v4l2_subdev_stat
 {
 	struct ov50a *ov50a = to_ov50a(sd);
 
-	if (fse->index >= ov50a->num_modes || fse->code != MEDIA_BUS_FMT_SRGGB10_1X10)
+	if (fse->index >= ov50a->num_modes || fse->code != ov50a->model->code)
 		return -EINVAL;
 	fse->min_width = fse->max_width = ov50a->modes[fse->index].width;
 	fse->min_height = fse->max_height = ov50a->modes[fse->index].height;
@@ -345,8 +363,8 @@ static int ov50a_get_selection(struct v4l2_subdev *sd, const struct v4l2_subdev_
 	case V4L2_SEL_TGT_CROP_BOUNDS:
 		sel->r.left = 0;
 		sel->r.top = 0;
-		sel->r.width = OV50A_WIDTH;
-		sel->r.height = OV50A_HEIGHT;
+		sel->r.width = to_ov50a(sd)->model->width;
+		sel->r.height = to_ov50a(sd)->model->height;
 		return 0;
 	}
 
@@ -355,7 +373,9 @@ static int ov50a_get_selection(struct v4l2_subdev *sd, const struct v4l2_subdev_
 
 static int ov50a_init_state(struct v4l2_subdev *sd, struct v4l2_subdev_state *state)
 {
-	ov50a_fill_format(&to_ov50a(sd)->modes[0], v4l2_subdev_state_get_format(state, 0));
+	struct ov50a *ov50a = to_ov50a(sd);
+
+	ov50a_fill_format(ov50a, &ov50a->modes[0], v4l2_subdev_state_get_format(state, 0));
 
 	return 0;
 }
@@ -395,6 +415,7 @@ static int ov50a_power_on(struct device *dev)
 	ret = clk_prepare_enable(ov50a->mclk);
 	if (ret)
 		return ret;
+	gpiod_set_value_cansleep(ov50a->standby, 1);
 	gpiod_set_value_cansleep(ov50a->reset, 1);
 	for (i = 0; i < ARRAY_SIZE(ov50a_supplies); i++) {
 		ret = regulator_enable(ov50a->supplies[i].consumer);
@@ -407,6 +428,8 @@ static int ov50a_power_on(struct device *dev)
 		}
 		usleep_range(1000, 1500);
 	}
+	gpiod_set_value_cansleep(ov50a->standby, 0);
+	usleep_range(1000, 1500);
 	gpiod_set_value_cansleep(ov50a->reset, 0);
 	usleep_range(8000, 9000);
 
@@ -418,6 +441,7 @@ static int ov50a_power_off(struct device *dev)
 	struct ov50a *ov50a = to_ov50a(dev_get_drvdata(dev));
 	int i;
 
+	gpiod_set_value_cansleep(ov50a->standby, 1);
 	gpiod_set_value_cansleep(ov50a->reset, 1);
 	for (i = ARRAY_SIZE(ov50a_supplies) - 1; i >= 0; i--)
 		regulator_disable(ov50a->supplies[i].consumer);
@@ -453,7 +477,11 @@ static int ov50a_probe(struct i2c_client *client)
 	if (!ov50a)
 		return -ENOMEM;
 	ov50a->dev = dev;
+	ov50a->model = device_get_match_data(dev);
+	if (!ov50a->model)
+		return -ENODEV;
 	v4l2_i2c_subdev_init(&ov50a->sd, client, &ov50a_subdev_ops);
+	v4l2_i2c_subdev_set_name(&ov50a->sd, client, ov50a->model->name, NULL);
 
 	ret = ov50a_check_endpoint(dev);
 	if (ret)
@@ -469,6 +497,9 @@ static int ov50a_probe(struct i2c_client *client)
 	ov50a->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(ov50a->reset))
 		return dev_err_probe(dev, PTR_ERR(ov50a->reset), "no reset pin\n");
+	ov50a->standby = devm_gpiod_get_optional(dev, "standby", GPIOD_OUT_HIGH);
+	if (IS_ERR(ov50a->standby))
+		return dev_err_probe(dev, PTR_ERR(ov50a->standby), "no standby pin\n");
 	for (i = 0; i < ARRAY_SIZE(ov50a_supplies); i++)
 		ov50a->supplies[i].supply = ov50a_supplies[i];
 	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ov50a_supplies), ov50a->supplies);
@@ -483,13 +514,14 @@ static int ov50a_probe(struct i2c_client *client)
 	if (ret)
 		goto free_settings;
 	ret = cci_read(ov50a->regmap, OV50A_REG_CHIP_ID, &id, NULL);
-	if (!ret && id != OV50A_CHIP_ID)
+	if (!ret && id != ov50a->model->chip_id)
 		ret = -ENODEV;
 	if (ret) {
-		dev_err_probe(dev, ret, "no OV50A, id %#llx\n", id);
+		dev_err_probe(dev, ret, "no %s, id %#llx\n", ov50a->model->name, id);
 		goto power_off;
 	}
-	dev_info(dev, "found, %u + %u registers, %u modes\n", ov50a->num_init,
+	dev_info(dev, "%s found, %u + %u registers, %u modes\n", ov50a->model->name,
+		 ov50a->num_init,
 		 ov50a->mode->num_regs, ov50a->num_modes);
 
 	ret = ov50a_init_controls(ov50a);
@@ -553,7 +585,8 @@ static const struct dev_pm_ops ov50a_pm_ops = {
 };
 
 static const struct of_device_id ov50a_of_match[] = {
-	{ .compatible = "ovti,ov50a" },
+	{ .compatible = "ovti,ov50a", .data = &ov50a_model },
+	{ .compatible = "ovti,ov60a", .data = &ov60a_model },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, ov50a_of_match);
@@ -569,6 +602,7 @@ static struct i2c_driver ov50a_driver = {
 };
 module_i2c_driver(ov50a_driver);
 
-MODULE_DESCRIPTION("OmniVision OV50A sensor driver");
+MODULE_DESCRIPTION("OmniVision OV50A and OV60A sensor driver");
+MODULE_FIRMWARE("ov60a.bin");
 MODULE_FIRMWARE("ov50a.bin");
 MODULE_LICENSE("GPL");

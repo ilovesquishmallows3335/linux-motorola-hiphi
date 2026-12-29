@@ -924,33 +924,24 @@ csiphy_lane_regs lane_regs_x1e80100[] = {
 /*
  * CSIPHY 2.1.0 with three C-PHY trios, from Motorola's
  * vendor-qcom-opensource-camera-kernel (cam_csiphy_2_1_0_hwreg.h):
- * the settings for up to 2.8 Gsymbol/s, then the common ones.
+ * what depends on the symbol rate, then what does not. The settle counts are
+ * from Motorola's configuration of the OV60A (1 Gsymbol/s) and OV50A (2.8).
  */
+static const struct {
+	u32 max_msps;
+	u8 settle;
+	u8 reg_78, reg_8c, reg_90, reg_14, common_8c;
+} sm8450_cphy_rates[] = {
+	{ 1200, 34, 0x70, 0x11, 0x03, 0x10, 0x0c },
+	{ 1500, 34, 0x4d, 0x01, 0x03, 0x09, 0x03 },
+	{ 1700, 34, 0x43, 0x01, 0x03, 0x06, 0x03 },
+	{ 2100, 25, 0x32, 0x01, 0x03, 0x01, 0x03 },
+	{ 2350, 25, 0x2e, 0x01, 0x03, 0x01, 0x03 },
+	{ 2600, 25, 0x28, 0x01, 0x03, 0x00, 0x03 },
+	{ 2800, 25, 0x22, 0x01, 0x02, 0x00, 0x03 },
+};
+
 static const struct csiphy_lane_regs lane_regs_sm8450_cphy[] = {
-	{0x0274, 0x07, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x0278, 0x22, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x0288, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x028C, 0x01, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x026C, 0x10, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x0290, 0x02, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x0214, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x108C, 0x03, 0x00, CSIPHY_DNP_PARAMS},
-	{0x0674, 0x07, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x0678, 0x22, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x0688, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x068C, 0x01, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x066C, 0x10, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x0690, 0x02, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x0614, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x108C, 0x03, 0x00, CSIPHY_DNP_PARAMS},
-	{0x0A74, 0x07, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x0A78, 0x22, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x0A88, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x0A8C, 0x01, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x0A6C, 0x10, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x0A90, 0x02, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x0A14, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
-	{0x108C, 0x03, 0x00, CSIPHY_DEFAULT_PARAMS},
 	{0x0268, 0xF1, 0x64, CSIPHY_DEFAULT_PARAMS},
 	{0x0294, 0x08, 0x00, CSIPHY_DEFAULT_PARAMS},
 	{0x02F4, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
@@ -1254,17 +1245,22 @@ static void csiphy_gen2_config_lanes(struct csiphy_device *csiphy,
 	}
 }
 
-/* 25 is Motorola's value for the OV50A, D-PHY has a formula */
-static uint cphy_settle = 25;
+static uint cphy_settle;
 module_param(cphy_settle, uint, 0644);
-MODULE_PARM_DESC(cphy_settle, "C-PHY settle count on SM8450");
+MODULE_PARM_DESC(cphy_settle, "C-PHY settle count on SM8450 (0 = by symbol rate)");
 
 static void csiphy_sm8450_cphy_enable(struct csiphy_device *csiphy,
-				      struct csiphy_lanes_cfg *c)
+				      struct csiphy_lanes_cfg *c, s64 link_freq)
 {
 	const struct csiphy_lane_regs *r = lane_regs_sm8450_cphy;
-	u8 lanes = 0;
-	int i;
+	u32 msps = div_s64(link_freq, 500000);
+	u8 lanes = 0, settle;
+	int i, rate;
+
+	for (rate = 0; rate < ARRAY_SIZE(sm8450_cphy_rates) - 1; rate++)
+		if (msps <= sm8450_cphy_rates[rate].max_msps)
+			break;
+	settle = cphy_settle ?: sm8450_cphy_rates[rate].settle;
 
 	/* Trios sit on the odd bits, D-PHY lanes on the even ones */
 	for (i = 0; i < c->num_data; i++)
@@ -1277,11 +1273,24 @@ static void csiphy_sm8450_cphy_enable(struct csiphy_device *csiphy,
 	writel(0x01, csiphy->base + 0x1018);
 	writel(0x7a, csiphy->base + 0x101c);
 
+	for (i = 0; i < c->num_data; i++) {
+		void __iomem *lane = csiphy->base + 0x200 + 0x400 * c->data[i].pos;
+
+		writel(0x07, lane + 0x74);
+		writel(sm8450_cphy_rates[rate].reg_78, lane + 0x78);
+		writel(0x00, lane + 0x88);
+		writel(sm8450_cphy_rates[rate].reg_8c, lane + 0x8c);
+		writel(0x10, lane + 0x6c);
+		writel(sm8450_cphy_rates[rate].reg_90, lane + 0x90);
+		writel(sm8450_cphy_rates[rate].reg_14, lane + 0x14);
+	}
+	writel(sm8450_cphy_rates[rate].common_8c, csiphy->base + 0x108c);
+
 	for (i = 0; i < ARRAY_SIZE(lane_regs_sm8450_cphy); i++, r++) {
 		if (r->csiphy_param_type == CSIPHY_DNP_PARAMS)
 			continue;
 		writel(r->csiphy_param_type == CSIPHY_SETTLE_CNT_LOWER_BYTE ?
-		       cphy_settle & 0xff : r->reg_data, csiphy->base + r->reg_addr);
+		       settle : r->reg_data, csiphy->base + r->reg_addr);
 		if (r->delay_us)
 			usleep_range(r->delay_us, r->delay_us + 5);
 	}
@@ -1343,7 +1352,7 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 	int i;
 
 	if (c->phy_cfg == V4L2_MBUS_CSI2_CPHY) {
-		csiphy_sm8450_cphy_enable(csiphy, c);
+		csiphy_sm8450_cphy_enable(csiphy, c, link_freq);
 		return;
 	}
 
