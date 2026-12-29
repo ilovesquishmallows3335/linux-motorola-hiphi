@@ -27,6 +27,10 @@
 #define NT37701A_MAX_BRIGHTNESS		0x0c7d
 #define NT37701A_DEFAULT_BRIGHTNESS	0x0400
 
+static unsigned int refresh = 120;
+module_param(refresh, uint, 0444);
+MODULE_PARM_DESC(refresh, "Refresh rate in Hz: 60 or 120 (default)");
+
 struct nt37701a {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
@@ -58,6 +62,12 @@ static void nt37701a_reset(struct nt37701a *ctx)
 	usleep_range(1000, 1100);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
 	usleep_range(11000, 12000);
+}
+
+static void nt37701a_set_refresh(struct mipi_dsi_multi_context *ctx)
+{
+	/* 1 = 60 Hz, 2 = 120 Hz, 3 = 90 Hz, 4 = 144 Hz, 8 = 48 Hz */
+	mipi_dsi_dcs_write_var_seq_multi(ctx, 0x2f, refresh == 60 ? 0x01 : 0x02);
 }
 
 static void nt37701a_on(struct mipi_dsi_multi_context *ctx, u16 brightness)
@@ -93,8 +103,7 @@ static void nt37701a_on(struct mipi_dsi_multi_context *ctx, u16 brightness)
 	mipi_dsi_dcs_set_tear_on_multi(ctx, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
 	mipi_dsi_dcs_set_column_address_multi(ctx, 0, 1080 - 1);
 	mipi_dsi_dcs_set_page_address_multi(ctx, 0, 2400 - 1);
-	/* Refresh rate: 1 = 60 Hz, 2 = 120 Hz, 3 = 90 Hz, 4 = 144 Hz, 8 = 48 Hz */
-	mipi_dsi_dcs_write_seq_multi(ctx, 0x2f, 0x01);
+	nt37701a_set_refresh(ctx);
 	mipi_dsi_dcs_exit_sleep_mode_multi(ctx);
 	mipi_dsi_msleep(ctx, 120);
 	mipi_dsi_dcs_write_seq_multi(ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x08);
@@ -121,9 +130,10 @@ static int nt37701a_prepare(struct drm_panel *panel)
 	 */
 	ctx->dsc.rc_range_params[0].range_max_qp = 8;
 
-	/* The bootloader has set up the panel for the same mode, so keep that */
+	/* The bootloader has set up the panel already, so just pick the rate */
 	if (ctx->booted) {
 		ctx->booted = false;
+		nt37701a_set_refresh(&dsi_ctx);
 		return 0;
 	}
 
@@ -167,10 +177,26 @@ static int nt37701a_unprepare(struct drm_panel *panel)
 
 /*
  * A command mode panel has no real blanking. The horizontal values set the
- * link rate instead, and are chosen to match the vendor's 400 Mbps per lane.
+ * link rate instead, and are chosen to match the vendor's: 800 Mbps per lane
+ * at 120 Hz and 400 Mbps at 60 Hz.
  */
-static const struct drm_display_mode nt37701a_mode = {
+static const struct drm_display_mode nt37701a_mode_60 = {
 	.clock = (1080 + 124 + 16 + 32) * (2400 + 12 + 4 + 4) * 60 / 1000,
+	.hdisplay = 1080,
+	.hsync_start = 1080 + 124,
+	.hsync_end = 1080 + 124 + 16,
+	.htotal = 1080 + 124 + 16 + 32,
+	.vdisplay = 2400,
+	.vsync_start = 2400 + 12,
+	.vsync_end = 2400 + 12 + 4,
+	.vtotal = 2400 + 12 + 4 + 4,
+	.width_mm = 69,
+	.height_mm = 154,
+	.type = DRM_MODE_TYPE_DRIVER,
+};
+
+static const struct drm_display_mode nt37701a_mode_120 = {
+	.clock = (1080 + 124 + 16 + 32) * (2400 + 12 + 4 + 4) * 120 / 1000,
 	.hdisplay = 1080,
 	.hsync_start = 1080 + 124,
 	.hsync_end = 1080 + 124 + 16,
@@ -187,7 +213,10 @@ static const struct drm_display_mode nt37701a_mode = {
 static int nt37701a_get_modes(struct drm_panel *panel,
 			      struct drm_connector *connector)
 {
-	return drm_connector_helper_get_modes_fixed(connector, &nt37701a_mode);
+	return drm_connector_helper_get_modes_fixed(connector,
+						    refresh == 60 ?
+						    &nt37701a_mode_60 :
+						    &nt37701a_mode_120);
 }
 
 static const struct drm_panel_funcs nt37701a_panel_funcs = {
