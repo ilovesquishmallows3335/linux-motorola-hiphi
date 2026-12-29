@@ -160,7 +160,14 @@ static void vfe_wm_start(struct vfe_device *vfe, u8 rdi, struct vfe_line *line)
 	u32 cfg;
 	u8 wm;
 
-	cfg = VFE_BUS_IMAGE_CFG0_DATA(pix->height, stride);
+	/* Bytes per line of data, the stride can be larger */
+	if (vfe->camss->res->version == CAMSS_8450)
+		cfg = VFE_BUS_IMAGE_CFG0_DATA(pix->height,
+			ALIGN(DIV_ROUND_UP(pix->width *
+				camss_format_get_bpp(line->formats, line->nformats,
+						     line->fmt[MSM_VFE_PAD_SRC].code), 8), 16));
+	else
+		cfg = VFE_BUS_IMAGE_CFG0_DATA(pix->height, stride);
 	wm = RDI_WM(rdi);
 
 	writel(cfg, vfe->base + VFE_BUS_IMAGE_CFG0(vfe, wm));

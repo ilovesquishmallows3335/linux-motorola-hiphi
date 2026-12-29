@@ -2033,6 +2033,10 @@ static const struct media_entity_operations vfe_media_ops = {
 	.link_validate = v4l2_subdev_link_validate,
 };
 
+static uint rdi_align = 256;
+module_param(rdi_align, uint, 0444);
+MODULE_PARM_DESC(rdi_align, "Line alignment of raw images on SM8450, a multiple of 16 (default 256)");
+
 static int vfe_bpl_align_rdi(struct vfe_device *vfe)
 {
 	int ret = 8;
@@ -2045,7 +2049,6 @@ static int vfe_bpl_align_rdi(struct vfe_device *vfe)
 	case CAMSS_8280XP:
 	case CAMSS_8300:
 	case CAMSS_845:
-	case CAMSS_8450:
 	case CAMSS_8550:
 	case CAMSS_8650:
 	case CAMSS_8775P:
@@ -2053,6 +2056,10 @@ static int vfe_bpl_align_rdi(struct vfe_device *vfe)
 	case CAMSS_X1E80100:
 	case CAMSS_X1P42100:
 		ret = 16;
+		break;
+	case CAMSS_8450:
+		/* For the GPU, which can only import images with this pitch */
+		ret = rdi_align;
 		break;
 	default:
 		break;
