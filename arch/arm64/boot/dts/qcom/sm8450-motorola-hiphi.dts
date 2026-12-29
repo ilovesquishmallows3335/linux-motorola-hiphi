@@ -911,6 +911,12 @@
 	status = "okay";
 };
 
+/* Sensor chip. Its firmware is put in place by sensors-setup, not at boot. */
+&remoteproc_slpi {
+	firmware-name = "qcom/sm8450/motorola/hiphi/slpi.mdt";
+	status = "okay";
+};
+
 &rmtfs_mem {
 	/* Stock has no fixed rmtfs region; leave it alone until the modem is up */
 	status = "disabled";
