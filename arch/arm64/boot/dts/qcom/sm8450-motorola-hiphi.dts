@@ -43,7 +43,7 @@
 		ranges;
 
 		/* Keep unclaimed resources on until every driver is in place */
-		bootargs = "console=tty0 loglevel=7 panic=20 clk_ignore_unused pd_ignore_unused regulator_ignore_unused cpuidle.off=1";
+		bootargs = "console=tty0 loglevel=7 panic=20 clk_ignore_unused pd_ignore_unused regulator_ignore_unused cpuidle.off=1 pcie_aspm.policy=performance";
 	};
 
 	gpio-keys {
@@ -94,6 +94,7 @@
 
 	wcn6855-pmu {
 		compatible = "qcom,wcn6855-pmu";
+		clocks = <&rpmhcc RPMH_RF_CLK3>;
 
 		pinctrl-0 = <&bt_en>, <&wlan_en>, <&xo_clk_default>;
 		pinctrl-names = "default";
