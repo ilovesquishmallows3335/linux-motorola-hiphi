@@ -5,7 +5,9 @@
 
 #include <linux/clk.h>
 #include <linux/interconnect.h>
+#include <linux/iommu.h>
 #include <linux/module.h>
+#include <linux/of_platform.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
 #include <linux/pm_runtime.h>
@@ -52,7 +54,7 @@ static int iris_init_power_domains(struct iris_core *core)
 	struct dev_pm_domain_attach_data iris_opp_pd_data = {
 		.pd_names = core->iris_platform_data->opp_pd_tbl,
 		.num_pd_names = core->iris_platform_data->opp_pd_tbl_size,
-		.pd_flags = PD_FLAG_DEV_LINK_ON | PD_FLAG_REQUIRED_OPP,
+		.pd_flags = PD_FLAG_REQUIRED_OPP,
 	};
 
 	struct dev_pm_opp_config iris_opp_clk_data = {
@@ -150,6 +152,79 @@ static int iris_init_resources(struct iris_core *core)
 	return iris_init_resets(core);
 }
 
+static struct device *iris_create_cb_dev(struct iris_core *core, const char *name)
+{
+	struct platform_device_info plat_dev_info = {};
+	struct device_node *child_of_node;
+	struct platform_device *pdev;
+
+	child_of_node = of_get_child_by_name(core->dev->of_node, name);
+	if (!child_of_node)
+		return NULL;
+
+	plat_dev_info.dma_mask = core->iris_platform_data->dma_mask;
+	plat_dev_info.fwnode = &child_of_node->fwnode;
+	plat_dev_info.name = child_of_node->name;
+	plat_dev_info.id = PLATFORM_DEVID_AUTO;
+	plat_dev_info.parent = core->dev;
+
+	pdev = platform_device_register_full(&plat_dev_info);
+	of_node_put(child_of_node);
+	if (IS_ERR(pdev))
+		return ERR_CAST(pdev);
+
+	dma_set_max_seg_size(&pdev->dev, DMA_BIT_MASK(32));
+	dma_set_seg_boundary(&pdev->dev, DMA_BIT_MASK(32));
+
+	return &pdev->dev;
+}
+
+static int iris_init_cb_devs(struct iris_core *core)
+{
+	struct device *dev;
+
+	dev = iris_create_cb_dev(core, "non-pixel");
+	if (IS_ERR(dev))
+		return PTR_ERR(dev);
+
+	core->np_dev = dev;
+
+	dev = iris_create_cb_dev(core, "pixel");
+	if (IS_ERR(dev))
+		goto unreg_np_dev;
+
+	core->p_dev = dev;
+
+	dev = iris_create_cb_dev(core, "video-firmware");
+	if (IS_ERR(dev))
+		goto unreg_p_dev;
+
+	core->fw_dev = dev;
+
+	return 0;
+
+unreg_p_dev:
+	if (core->p_dev)
+		platform_device_unregister(to_platform_device(core->p_dev));
+	core->p_dev = NULL;
+unreg_np_dev:
+	if (core->np_dev)
+		platform_device_unregister(to_platform_device(core->np_dev));
+	core->np_dev = NULL;
+
+	return PTR_ERR(dev);
+}
+
+static void iris_deinit_cb_devs(struct iris_core *core)
+{
+	if (core->fw_dev)
+		platform_device_unregister(to_platform_device(core->fw_dev));
+	if (core->p_dev)
+		platform_device_unregister(to_platform_device(core->p_dev));
+	if (core->np_dev)
+		platform_device_unregister(to_platform_device(core->np_dev));
+}
+
 static void iris_unreserve_iova_region(struct device *dev, struct dma_iova_state *iova_state)
 {
 	unsigned int i;
@@ -206,6 +281,11 @@ static int iris_register_video_device(struct iris_core *core, enum domain_type t
 	struct video_device *vdev;
 	int ret;
 
+	if (type == ENCODER && core->iris_platform_data->isolated_arp && !core->arp_dev) {
+		dev_warn(core->dev, "no isolated ARP context, exposing decoder only\n");
+		return 0;
+	}
+
 	vdev = video_device_alloc();
 	if (!vdev)
 		return -ENOMEM;
@@ -251,16 +331,20 @@ static void iris_remove(struct platform_device *pdev)
 	if (!core)
 		return;
 
-	cancel_delayed_work_sync(&core->sys_error_handler);
+	disable_delayed_work_sync(&core->sys_error_handler);
 
 	iris_core_deinit(core);
+	synchronize_irq(core->irq);
+	devm_free_irq(core->dev, core->irq, core);
 
 	video_unregister_device(core->vdev_dec);
 	video_unregister_device(core->vdev_enc);
 
 	v4l2_device_unregister(&core->v4l2_dev);
 
-	iris_unreserve_iova_region(core->dev, core->iova_state);
+	if (core->iova_state)
+		iris_unreserve_iova_region(core->dev, core->iova_state);
+	iris_deinit_cb_devs(core);
 
 	mutex_destroy(&core->lock);
 }
@@ -272,6 +356,69 @@ static void iris_sys_error_handler(struct work_struct *work)
 
 	iris_core_deinit(core);
 	iris_core_init(core);
+}
+
+/* This child gets its own DMA domain through the normal platform bus. */
+static int iris_arp_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	const struct iris_platform_data *pdata = of_device_get_match_data(dev->parent);
+	struct iommu_domain *domain = iommu_get_domain_for_dev(dev);
+	const struct tz_cp_config *cp;
+	u64 end;
+
+	if (!pdata || !pdata->tz_cp_config_data)
+		return -EINVAL;
+
+	cp = pdata->tz_cp_config_data;
+	end = (u64)cp->cp_nonpixel_start + cp->cp_nonpixel_size;
+
+	if (!domain || !iommu_is_dma_domain(domain) ||
+	    domain == iommu_get_domain_for_dev(dev->parent))
+		return dev_err_probe(dev, -EINVAL, "missing isolated ARP DMA domain\n");
+
+	return dma_set_mask_and_coherent(dev, end - 1);
+}
+
+static const struct of_device_id iris_arp_match[] = {
+	{ .compatible = "qcom,sm8450-iris-cp-nonpixel" },
+	{ }
+};
+
+static struct platform_driver iris_arp_driver = {
+	.probe = iris_arp_probe,
+	.driver = {
+		.name = "qcom-iris-arp",
+		.of_match_table = iris_arp_match,
+		.probe_type = PROBE_FORCE_SYNCHRONOUS,
+		.suppress_bind_attrs = true,
+	},
+};
+
+static void iris_arp_remove(void *data)
+{
+	of_platform_device_destroy(data, NULL);
+}
+
+static struct device *iris_arp_init(struct device *parent)
+{
+	struct device_node *np __free(device_node) =
+		of_get_compatible_child(parent->of_node, iris_arp_match[0].compatible);
+	struct platform_device *pdev;
+
+	if (!np || !of_device_is_available(np))
+		return NULL;
+
+	pdev = of_platform_device_create(np, NULL, parent);
+	if (!pdev || devm_add_action_or_reset(parent, iris_arp_remove, &pdev->dev))
+		return NULL;
+
+	/* A failed child probe must not disable the working decoder. */
+	guard(device)(&pdev->dev);
+	if (!device_is_bound(&pdev->dev) || pdev->dev.driver != &iris_arp_driver.driver)
+		return NULL;
+
+	return &pdev->dev;
 }
 
 static int iris_probe(struct platform_device *pdev)
@@ -324,10 +471,25 @@ static int iris_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	ret = iris_reserve_iova_region(dev, &core->iova_state, IRIS_NP_RESERVE_IOVA_START,
-				       IRIS_NP_RESERVE_IOVA_SIZE);
+	ret = iris_init_cb_devs(core);
 	if (ret)
 		return ret;
+
+	if (core->iris_platform_data->isolated_arp)
+		core->arp_dev = iris_arp_init(dev);
+
+	/*
+	 * Streams without context bank devices share the core device's IOVA
+	 * space, where the non-pixel stream cannot reach the low region. With
+	 * context banks the core device has no IOMMU and does no DMA itself.
+	 */
+	if (device_iommu_mapped(dev)) {
+		ret = iris_reserve_iova_region(dev, &core->iova_state,
+					       IRIS_NP_RESERVE_IOVA_START,
+					       IRIS_NP_RESERVE_IOVA_SIZE);
+		if (ret)
+			goto err_cb_deinit;
+	}
 
 	ret = v4l2_device_register(dev, &core->v4l2_dev);
 	if (ret)
@@ -345,9 +507,11 @@ static int iris_probe(struct platform_device *pdev)
 
 	dma_mask = core->iris_platform_data->dma_mask;
 
-	ret = dma_set_mask_and_coherent(dev, dma_mask);
-	if (ret)
-		goto err_vdev_unreg_enc;
+	if (device_iommu_mapped(dev)) {
+		ret = dma_set_mask_and_coherent(dev, dma_mask);
+		if (ret)
+			goto err_vdev_unreg_enc;
+	}
 
 	dma_set_max_seg_size(&pdev->dev, DMA_BIT_MASK(32));
 	dma_set_seg_boundary(&pdev->dev, DMA_BIT_MASK(32));
@@ -367,7 +531,10 @@ err_vdev_unreg_dec:
 err_v4l2_unreg:
 	v4l2_device_unregister(&core->v4l2_dev);
 err_unresv_iova_region:
-	iris_unreserve_iova_region(dev, core->iova_state);
+	if (core->iova_state)
+		iris_unreserve_iova_region(dev, core->iova_state);
+err_cb_deinit:
+	iris_deinit_cb_devs(core);
 
 	return ret;
 }
@@ -387,6 +554,9 @@ static int __maybe_unused iris_pm_suspend(struct device *dev)
 
 exit:
 	mutex_unlock(&core->lock);
+
+	if (!ret)
+		synchronize_irq(core->irq);
 
 	return ret;
 }
@@ -419,6 +589,18 @@ static const struct dev_pm_ops iris_pm_ops = {
 
 static const struct of_device_id iris_dt_match[] = {
 	{
+		.compatible = "qcom,eliza-iris",
+		.data = &eliza_data,
+	},
+	{
+		.compatible = "qcom,glymur-iris",
+		.data = &glymur_data,
+	},
+	{
+		.compatible = "qcom,kaanapali-iris",
+		.data = &kaanapali_data,
+	},
+	{
 		.compatible = "qcom,milos-iris",
 		.data = &milos_data,
 	},
@@ -437,6 +619,10 @@ static const struct of_device_id iris_dt_match[] = {
 	{
 		.compatible = "qcom,sm8250-venus",
 		.data = &sm8250_data,
+	},
+	{
+		.compatible = "qcom,sm8450-iris",
+		.data = &sm8450_data,
 	},
 	{
 		.compatible = "qcom,sm8550-iris",
@@ -468,6 +654,22 @@ static struct platform_driver qcom_iris_driver = {
 	},
 };
 
-module_platform_driver(qcom_iris_driver);
+static struct platform_driver * const iris_drivers[] = {
+	&iris_arp_driver,
+	&qcom_iris_driver,
+};
+
+static int __init iris_init(void)
+{
+	return platform_register_drivers(iris_drivers, ARRAY_SIZE(iris_drivers));
+}
+module_init(iris_init);
+
+static void __exit iris_exit(void)
+{
+	platform_unregister_drivers(iris_drivers, ARRAY_SIZE(iris_drivers));
+}
+module_exit(iris_exit);
+
 MODULE_DESCRIPTION("Qualcomm iris video driver");
 MODULE_LICENSE("GPL");

@@ -807,6 +807,12 @@
 	};
 };
 
+/* Signed by Motorola, copied from the phone's vendor partition */
+&iris {
+	firmware-name = "qcom/sm8450/motorola/hiphi/vpu20_4v.mbn";
+	status = "okay";
+};
+
 &mdss {
 	status = "okay";
 };

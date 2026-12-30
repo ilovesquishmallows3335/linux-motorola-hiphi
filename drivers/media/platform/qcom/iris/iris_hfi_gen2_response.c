@@ -265,7 +265,10 @@ static int iris_hfi_gen2_handle_session_error(struct iris_inst *inst,
 		break;
 	}
 
-	dev_err(core->dev, "session error received %#x: %s\n", pkt->type, error);
+	dev_err(core->dev,
+		"session error received %#x: %s (port %#x, payload info %#x, payload %#x)\n",
+		pkt->type, error, pkt->port, pkt->payload_info,
+		pkt->size > sizeof(*pkt) ? pkt->payload[0] : 0);
 	iris_vb2_queue_error(inst);
 	iris_inst_change_state(inst, IRIS_INST_ERROR);
 
@@ -510,7 +513,11 @@ static int iris_hfi_gen2_handle_session_drain(struct iris_inst *inst,
 {
 	int ret = 0;
 
-	if (!(pkt->flags & HFI_FW_FLAGS_SUCCESS)) {
+	/* A zero-flag DRAIN on Iris2 precedes the last encoded picture. */
+	if ((pkt->flags & (HFI_FW_FLAGS_SYSTEM_ERROR | HFI_FW_FLAGS_SESSION_ERROR)) ||
+	    (!(pkt->flags & HFI_FW_FLAGS_SUCCESS) &&
+	     (pkt->flags || inst->domain != ENCODER ||
+	      !inst->core->iris_firmware_data->drain_without_success_flag))) {
 		iris_inst_change_state(inst, IRIS_INST_ERROR);
 		return 0;
 	}
@@ -581,8 +588,6 @@ static void iris_hfi_gen2_read_input_subcr_params(struct iris_inst *inst)
 	full_range = (subsc_params.color_info & 0x2000000) >> 25;
 	video_signal_type_present_flag =
 		(subsc_params.color_info & 0x20000000) >> 29;
-	inst_hfi_gen2->src_subcr_params.video_format =
-		(subsc_params.color_info & 0x1C000000) >> 26;
 
 	pixmp_op->colorspace = V4L2_COLORSPACE_DEFAULT;
 	pixmp_op->xfer_func = V4L2_XFER_FUNC_DEFAULT;
