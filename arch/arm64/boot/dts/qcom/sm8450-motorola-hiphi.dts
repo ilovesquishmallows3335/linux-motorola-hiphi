@@ -888,6 +888,11 @@
 	};
 };
 
+/* Counts on through restarts, but Linux may not set it */
+&pmk8350_rtc {
+	status = "okay";
+};
+
 &pon_pwrkey {
 	status = "okay";
 };
