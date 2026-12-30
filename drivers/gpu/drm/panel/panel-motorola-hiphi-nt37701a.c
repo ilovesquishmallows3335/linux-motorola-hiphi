@@ -9,11 +9,13 @@
 
 #include <linux/backlight.h>
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/gpio/consumer.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/regulator/consumer.h>
+#include <linux/workqueue.h>
 
 #include <video/mipi_display.h>
 
@@ -63,6 +65,9 @@ struct nt37701a {
 	bool retained;
 	/* Runs at the always-on rate */
 	bool slow;
+	/* Sends the brightness again after the output came on */
+	struct delayed_work brightness_work;
+	unsigned int brightness_repeats;
 };
 
 /* The one panel, for the ambient parameter */
@@ -104,6 +109,30 @@ static void nt37701a_set_refresh(struct mipi_dsi_multi_context *ctx)
 	nt37701a_set_rate(ctx, refresh == 60);
 }
 
+/*
+ * A brightness written while the output comes on does not reliably stick, and
+ * after the always-on display nothing else would raise it again.
+ */
+static void nt37701a_repeat_brightness(struct nt37701a *ctx)
+{
+	lockdep_assert_held(&ctx->lock);
+	ctx->brightness_repeats = 4;
+	mod_delayed_work(system_wq, &ctx->brightness_work, msecs_to_jiffies(60));
+}
+
+static void nt37701a_brightness_work(struct work_struct *work)
+{
+	struct nt37701a *ctx = container_of(to_delayed_work(work),
+					    struct nt37701a, brightness_work);
+
+	backlight_update_status(ctx->panel.backlight);
+
+	guard(mutex)(&ctx->lock);
+	if (ctx->enabled && ctx->brightness_repeats && --ctx->brightness_repeats)
+		mod_delayed_work(system_wq, &ctx->brightness_work,
+				 msecs_to_jiffies(250));
+}
+
 /* Between the always-on rate and the normal one */
 static int nt37701a_set_slow(struct nt37701a *ctx, bool slow)
 {
@@ -138,7 +167,10 @@ static int nt37701a_set_ambient(const char *val, const struct kernel_param *kp)
 
 	/* Cleared while the output shows a single frame: it now stays on */
 	guard(mutex)(&ctx->lock);
-	return ctx->enabled ? nt37701a_set_slow(ctx, false) : 0;
+	if (!ctx->enabled)
+		return 0;
+	nt37701a_repeat_brightness(ctx);
+	return nt37701a_set_slow(ctx, false);
 }
 
 static void nt37701a_on(struct mipi_dsi_multi_context *ctx, u16 brightness)
@@ -239,6 +271,16 @@ static int nt37701a_prepare(struct drm_panel *panel)
 	return dsi_ctx.accum_err;
 }
 
+static int nt37701a_enable(struct drm_panel *panel)
+{
+	struct nt37701a *ctx = to_nt37701a(panel);
+
+	guard(mutex)(&ctx->lock);
+	nt37701a_repeat_brightness(ctx);
+
+	return 0;
+}
+
 static int nt37701a_disable(struct drm_panel *panel)
 {
 	struct nt37701a *ctx = to_nt37701a(panel);
@@ -322,6 +364,7 @@ static int nt37701a_get_modes(struct drm_panel *panel,
 
 static const struct drm_panel_funcs nt37701a_panel_funcs = {
 	.prepare = nt37701a_prepare,
+	.enable = nt37701a_enable,
 	.disable = nt37701a_disable,
 	.unprepare = nt37701a_unprepare,
 	.get_modes = nt37701a_get_modes,
@@ -330,10 +373,16 @@ static const struct drm_panel_funcs nt37701a_panel_funcs = {
 static int nt37701a_bl_update_status(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct nt37701a *ctx = mipi_dsi_get_drvdata(dsi);
 	int ret;
 
-	/* Turning off into the always-on display keeps the level it has */
-	if (READ_ONCE(ambient) && backlight_is_blank(bl))
+	guard(mutex)(&ctx->lock);
+
+	/*
+	 * Turning off into the always-on display keeps the level it has. With
+	 * the output off nothing arrives, the next enable sends the level.
+	 */
+	if (!ctx->enabled || (READ_ONCE(ambient) && backlight_is_blank(bl)))
 		return 0;
 
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
@@ -365,6 +414,11 @@ static int nt37701a_probe(struct mipi_dsi_device *dsi)
 		return PTR_ERR(ctx);
 
 	ret = devm_mutex_init(dev, &ctx->lock);
+	if (ret)
+		return ret;
+
+	ret = devm_delayed_work_autocancel(dev, &ctx->brightness_work,
+					   nt37701a_brightness_work);
 	if (ret)
 		return ret;
 
