@@ -1,0 +1,7 @@
+[Unit]
+Description=Motorola Edge 30 Pro: sound, battery and Bluetooth drivers
+After=dbus.socket
+
+[Service]
+Type=exec
+ExecStart=/bin/sh /run/hiphi/bin/hardware

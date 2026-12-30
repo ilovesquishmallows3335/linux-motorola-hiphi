@@ -149,3 +149,33 @@
   (luma/bin/mic-test) and auto-rotate (luma/bin/sensors-setup was never run,
   so the sensor DSP has not been started)
 - Bluetooth pairs but drops, cause unknown. Sleep and CPU idle states are off
+
+## Denial Mobile (denialwm.org), 2026-12-30
+
+- Runs beside Luma: bin/denial-setup puts their published image (Arch Linux ARM,
+  2026.12.20) in /denial/root.img on userdata, luma/denial/start boots it.
+  Tested in QEMU up to "Started Denial phone session", nothing on the phone yet
+- Sensors, modem, camera (braun) and sleep are not set up. The Realme GT2 Pro
+  (ferrari, SM8450) in denialwm/phonewave PR 144 and linux-perpetua PR 346 has them
+- Their slot-success and phonewave-boot are masked: only userdata is written
+- Luma's kernel base 7.2.15: screen reported fixed with one DSC encoder, Wi-Fi
+  does not work there, log outstanding
+- CONFIRMED on the phone (denial1): Denial starts, setup done, Android container
+  up, screen, GPU node, Wi-Fi interface, sound card and battery there
+- The RTC was never enabled in the device tree, so no clock survived a restart
+- denial2: RTC, SLPI sensors through hexagonrpcd@sdsp and steinerd, CPU
+  capacities. denial2-idle: the same with cpuidle.off=0. Both untested
+- CONFIRMED (denial2, denial2-idle): icm4x6xx, mmc56x3x and stk3a5x report
+  through the SLPI, the RTC offset is kept, CPU idle states run (short test)
+- Bluetooth: every image so far ran hpbtfw21.tlv, meant for QCA2066. btqca wants
+  wcnhpbtfw21.tlv and wcnhpnv21*, added after denial2. May explain the drops
+- denial4: soundwire and wsa883x from linux-perpetua, s2idle, bin/sleep-test goes through the pm_test steps. Tested in QEMU only
+- Sleep test on the phone (denial4): freezer, devices and platform steps wake up
+  and Wi-Fi returns; the real s2idle step has no result yet. Sleep stays off
+- Cameras reported working in Denial, which ones is not recorded
+- denial5: flash image marked hiphi.installed, bin/only-denial copies the files out of Luma, deletes it and grows Denial. Tested in QEMU including the start afterwards. bin/slots reads the A/B counters
+- The boot slot counter: boot_a had 6 tries left and was never marked successful (read on the phone), so about 7 starts after a flash it is given up. Phonewaves slot-success mark works in QEMU and changes one bit in both GPT copies
+- Bluetooth drops on denial5 too, with wcnhpbtfw21. Next lead: in-band sleep (linux-perpetua hci_qca has qcom,no-inband-sleep and no-deep-sleep). Testable at runtime with ibs/tx_idle_delay in debugfs
+- denial7: iris for SM8450, firmware vpu20_4v.mbn read once from vendor in super by bin/hardware. Includes the CPU cooling of denial6. QEMU only
+- CONFIRMED on the phone (denial7): iris decodes H.264 with vpu20_4v.mbn, which is in modem_b/image only (May 2022), a bit stuttery. denial8 loads it by itself
+- CONFIRMED on the phone: denial8 works, the video wallpaper plays

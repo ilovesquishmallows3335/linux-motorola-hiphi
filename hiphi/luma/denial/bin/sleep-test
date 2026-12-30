@@ -1,0 +1,48 @@
+#!/bin/bash
+# Puts the phone to sleep in steps, each deeper than the last, and wakes it by
+# the clock. Writes to the disk before each step, so that the last line says
+# where a phone stopped that never woke up.
+#   sleep-test        start (pull the USB cable while it runs)
+#   sleep-test show   what happened
+#   sleep-test on|off let Denial sleep, or not, from the next start on
+L=/var/lib/hiphi/sleep.txt
+case $1 in
+show) cat $L; exit ;;
+on) touch /etc/hiphi-sleep; sync; echo "Sleep is on from the next start"; exit ;;
+off) rm -f /etc/hiphi-sleep; sync; echo "Sleep is off from the next start"; exit ;;
+run) ;;
+*)
+	mkdir -p ${L%/*}; : > $L
+	systemd-run -q --collect --unit=hiphi-sleep-test /bin/bash $0 run || exit 1
+	echo "Pull the USB cable out now. The screen goes dark a few times."
+	echo "After three minutes plug it in again and run: sleep-test show"
+	exit ;;
+esac
+say() { echo "$*" >> $L; echo "sleep-test: $*" > /dev/kmsg; sync; }
+stats() { cat /sys/power/suspend_stats/$1 2>/dev/null; }
+wifi() { cat /sys/class/net/wl*/operstate 2>/dev/null | head -n 1; }
+echo 1 > /sys/power/pm_print_times
+say "kernel $(uname -r), modes $(cat /sys/power/mem_sleep), battery $(cat /sys/class/power_supply/*bat*/capacity | head -n 1)"
+sleep 20
+say "cable: $(cat /sys/class/udc/*/state)"
+for t in freezer devices platform none; do
+	say "step $t"
+	n=$(dmesg | wc -l)
+	if [ $t = none ]; then
+		b=$(date +%s)
+		rtcwake -m freeze -s 30 > /dev/null 2>&1; r=$?
+		s=$(($(date +%s) - b))
+	else
+		echo $t > /sys/power/pm_test
+		b=$(date +%s); echo freeze > /sys/power/state; r=$?
+		s=$(($(date +%s) - b)); echo none > /sys/power/pm_test
+	fi
+	say "  result $r after $s s, wifi $(wifi), last failed: $(stats last_failed_dev | tail -n 1) $(stats last_failed_step | tail -n 1)"
+	dmesg | tail -n +$((n + 1)) | grep -iE "error|fail|timeout|timed out|warn|abort|refus|wakeup|PM: (suspend|resume)" | grep -viE "sleep-test|init:|avc" | cut -c1-150 | head -n 16 >> $L
+	dmesg | tail -n +$((n + 1)) | grep -oE "[a-z0-9_-]+ [^ ]+: PM: [a-z_]+ returned -?[0-9]+ after [0-9]+ usecs" | awk '$(NF-1) > 300000' | head -n 8 >> $L
+	sync; sleep 12
+	say "  12 s later: wifi $(wifi), chips $(cat /sys/class/remoteproc/*/state | tr '\n' ' ')"
+done
+grep -hE "Count|Accum" /sys/kernel/debug/qcom_stats/{aosd,cxsd,ddr} 2>/dev/null | tr '\n' ' ' >> $L
+echo >> $L; echo 0 > /sys/power/pm_print_times
+say "DONE, it woke up from every step"

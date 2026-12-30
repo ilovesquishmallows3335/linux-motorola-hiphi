@@ -1,0 +1,32 @@
+#!/bin/sh
+# Wi-Fi and Bluetooth share a chip that is started one after the other. The
+# ADSP brings battery, charging and sound.
+ls /usr/lib/modules/$(uname -r)/firmware/qcom/sm8450/motorola/hiphi/adsp.* > /dev/null 2>&1 &&
+	modprobe -a qcom_pd_mapper qrtr_smd pmic_glink qcom_battmgr qcom_q6v5_pas
+# If the sensor chip crashes it stays off instead of starting for ever
+for d in /sys/class/remoteproc/remoteproc*; do
+	case "$(cat $d/firmware)" in *slpi*) echo disabled > $d/recovery ;; esac
+done
+n=0
+while [ $n -lt 30 ] && ! ls -d /sys/class/net/wl* > /dev/null 2>&1; do
+	n=$((n + 1)); sleep 1
+done
+modprobe hci_uart
+
+# Video chip. Its firmware is Motorola's and stays on the phone, in one of the
+# two modem partitions, which are only read.
+fw=/usr/lib/modules/$(uname -r)/firmware/qcom/sm8450/motorola/hiphi m=/run/hiphi/mnt
+mkdir -p $m
+for p in modem_a modem_b; do
+	d=/dev/disk/by-partlabel/$p
+	[ -e $d ] && mount -o ro $d $m || continue
+	cp $m/image/vpu20_4v.* $fw/ 2> /dev/null
+	umount $m
+	ls $fw/vpu20_4v.* > /dev/null 2>&1 && echo "video firmware from $p" && break
+done
+[ -f $fw/vpu20_4v.mbn ] || cp $fw/vpu20_4v.mdt $fw/vpu20_4v.mbn 2> /dev/null
+if [ -f $fw/vpu20_4v.mbn ]; then
+	modprobe qcom_iris
+else
+	echo "no video firmware on this phone"
+fi

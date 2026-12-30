@@ -1,0 +1,47 @@
+#!/bin/bash
+# Runs in Denial.
+#   only-denial copy   copies the files from Luma's home folder into yours
+#   only-denial        deletes Luma for good and gives Denial its space
+set -e
+data=/run/luma-hiphi/data; luma=$data/luma/disk.raw; root=$data/denial/root.img
+fail() { echo "Error: $*"; exit 1; }
+[ "$(id -u)" = 0 ] || fail "run this as root"
+loop=$(findmnt -no SOURCE /)
+case "$(cat "/sys/block/${loop##*/}/loop/backing_file" 2>/dev/null)" in */denial/root.img) ;; *)
+	fail "this isn't Denial running from its file. Nothing was changed." ;;
+esac
+[ -f $luma ] || fail "Luma isn't on this phone"
+if [ "$1" = copy ]; then
+	user=$(getent passwd 1000 | cut -d: -f1) home=$(getent passwd 1000 | cut -d: -f6)
+	[ -n "$user" ] && [ -d "$home" ] || fail "there is no user yet, finish the setup first"
+	m=$(mktemp -d); l=$(losetup -f --show -r -o $((481 * 1024 * 1024)) $luma)
+	trap 'umount $m 2>/dev/null; losetup -d $l; rmdir $m' EXIT
+	mount -o ro,noload "$l" $m
+	from=$m/ostree/deploy/luma/var/home/luma
+	[ -d $from ] || fail "found no home folder in Luma"
+	need=$(cd $from; find . -mindepth 1 -maxdepth 1 ! -name '.*' -exec du -sm {} + | awk '{ s += $1 } END { print s + 0 }')
+	have=$(df -BM --output=avail "$home" | tail -n 1 | tr -dc 0-9)
+	[ "$have" -gt $((need + 1024)) ] || fail "the files need $need MB and Denial has only $have MB"
+	mkdir -p "$home/From Luma"
+	(cd $from; find . -mindepth 1 -maxdepth 1 ! -name '.*' -exec cp -a --no-preserve=xattr,context {} "$home/From Luma/" \;)
+	chown -R "$user:" "$home/From Luma"; sync
+	du -sh "$home/From Luma"/* 2>/dev/null
+	echo "COPIED $need MB to $home/From Luma. Look at them before you delete Luma."
+	exit
+fi
+case " $(cat /proc/cmdline) " in *" hiphi.installed "*) ;; *)
+	fail "Denial was started from the laptop. Install its flash image and restart first, or the phone has nothing to start." ;;
+esac
+echo "This deletes Luma from the phone: its apps, accounts, Android apps and every"
+echo "file in it that you did not copy. It cannot be undone."
+printf 'Type DELETE LUMA to go on: '
+read -r answer
+[ "$answer" = "DELETE LUMA" ] || fail "cancelled, nothing was changed"
+rm -rf --one-file-system $data/luma; sync
+free=$(($(stat -f -c '%a * %S' $data)))
+size=$((($(stat -c '%b * %B' $root) + free) / 1073741824 - 8))
+if [ $size -gt $(($(stat -c %s $root) / 1073741824)) ]; then
+	truncate -s ${size}G $root
+	losetup -c "$loop"; resize2fs "$loop" > /dev/null 2>&1 || echo "Denial grows at its next start"
+fi
+sync; df -h / | tail -n 1; echo "ONLY DENIAL IS LEFT"

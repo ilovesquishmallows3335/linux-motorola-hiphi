@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""Prints what the bootloader noted about each start slot. Only reads."""
+import glob
+import os
+import struct
+
+for uevent in sorted(glob.glob("/sys/class/block/sd*/uevent")):
+    values = dict(line.strip().split("=", 1) for line in open(uevent))
+    if not values.get("PARTNAME", "").startswith("boot_"):
+        continue
+    device = values["DEVNAME"]
+    disk = os.path.basename(os.path.dirname(os.path.realpath(f"/sys/class/block/{device}")))
+    size = int(open(f"/sys/class/block/{disk}/queue/logical_block_size").read())
+    with open(f"/dev/{disk}", "rb") as f:
+        f.seek(size)
+        header = f.read(92)
+        start, _, length = struct.unpack("<QII", header[72:88])
+        f.seek(start * size + (int(values["PARTN"]) - 1) * length)
+        flags = struct.unpack("<Q", f.read(length)[48:56])[0] >> 48 & 0xFF
+    print(f"{values['PARTNAME']}: active {flags >> 2 & 1}, tries left {flags >> 3 & 7}, "
+          f"started fine {flags >> 6 & 1}, given up {flags >> 7 & 1}")

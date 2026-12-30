@@ -1,0 +1,5 @@
+luma/bin/hexagonrpcd is https://github.com/linux-msm/hexagonrpc at 598b591 (GPL-3.0-or-later)
+with these patches from https://github.com/aaronsb/sm-x800-linux and other names in
+sns_registry.c, built static:
+aarch64-linux-gnu-gcc -O2 -static -D_GNU_SOURCE -Iinclude -Ihexagonrpcd -Ilibhexagonrpc \
+  hexagonrpcd/*.c hexagonrpcd/interface/*.c libhexagonrpc/*.c libhexagonrpc/interface/*.c

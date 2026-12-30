@@ -1,0 +1,14 @@
+[Unit]
+Description=Motorola Edge 30 Pro: root shell on ttyGS0 for the port
+ConditionPathExists=/dev/ttyGS0
+
+[Service]
+Environment=TERM=linux HOME=/root PATH=/run/hiphi/bin:/usr/local/sbin:/usr/local/bin:/usr/bin "PS1=denial# "
+ExecStart=-/bin/bash --noprofile --norc -i
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/ttyGS0
+TTYReset=yes
+Restart=always
+RestartSec=1

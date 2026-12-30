@@ -1,0 +1,6 @@
+#!/bin/sh
+# How warm the phone is and what keeps it busy
+for z in /sys/class/thermal/thermal_zone*; do t=$(cat $z/temp 2>/dev/null) || continue; echo "$((t / 1000)) C $(cat $z/type)"; done | sort -rn | head -n 6
+for b in /sys/class/power_supply/*/temp; do [ -e $b ] && echo "battery $(($(cat $b) / 10)) C"; done | head -n 1
+echo "slowed down: $(cat /sys/class/thermal/cooling_device*/cur_state | awk '$1 > 0' | wc -l) parts"
+ps -eo pcpu,comm --sort=-pcpu | head -n 7

@@ -1,0 +1,86 @@
+# Sourced by init: starts Denial Mobile from /denial/root.img on the phone's
+# storage. Does what Phonewave's early userspace (image/initramfs/init, MIT)
+# does with a boot image's tail: the kernel's folder in /usr/lib/modules holds
+# the modules, the firmware and the files that say what the phone has.
+release=$(uname -r) root=$data/denial/root.img T=/run/hiphi
+
+loop=$(losetup -f) && losetup "$loop" $root || fallback "cannot open Denial's disk image"
+check "$loop" "Denial"
+mount -t ext4 -o noatime "$loop" /sysroot || fallback "cannot mount Denial's disk image"
+[ -e /sysroot/usr/lib/phonewave-system/root ] || fallback "no Denial in its disk image"
+say "Denial"
+
+mkdir -p $T /sysroot/usr/lib/modules
+cp -a /luma/modules $T/modules
+cp -a /luma/firmware $T/modules/$release/firmware
+cp -a /luma/denial/tail/. $T/modules/$release/
+fw=$T/modules/$release/firmware/qcom/sm8450/motorola/hiphi mnt=$T/mnt
+mkdir -p $fw $mnt
+# The sensors have a chip of their own. /etc/hiphi-no-sensors in Denial leaves
+# it off.
+names="a730_zap adsp slpi"
+[ -e /sysroot/etc/hiphi-no-sensors ] && names="a730_zap adsp"
+for name in $names; do
+	for p in modem_a modem_b; do
+		d=$(part $p) || continue
+		mount -t ext4 -o ro,noload "$d" $mnt 2>/dev/null ||
+			mount -t erofs -o ro "$d" $mnt 2>/dev/null ||
+			mount -t vfat -o ro "$d" $mnt 2>/dev/null || continue
+		cp $mnt/image/$name.* $mnt/firmware/$name.* $fw/ 2>/dev/null
+		umount $mnt
+		ls $fw/$name.* > /dev/null 2>&1 && break
+	done
+done
+[ -f $fw/a730_zap.mbn ] || cp $fw/a730_zap.mdt $fw/a730_zap.mbn 2>/dev/null
+[ -f $fw/a730_zap.mbn ] || say "no graphics firmware on this phone"
+# Android's own Bluetooth firmware instead of linux-firmware's, to compare
+if [ -e /sysroot/etc/hiphi-stock-bt ]; then
+	for p in bluetooth_a bluetooth_b; do
+		d=$(part $p) && mount -t vfat -o ro "$d" $mnt 2>/dev/null || continue
+		for f in $mnt/image/hpbtfw21.tlv $mnt/image/hpnv21*; do
+			[ -f "$f" ] && cp "$f" $T/modules/$release/firmware/qca/wcn${f##*/} && say "stock ${f##*/}"
+		done
+		umount $mnt
+		break
+	done
+fi
+# Off until "sleep-test on" (bin/sleep-test)
+if [ -e /sysroot/etc/hiphi-sleep ]; then
+	mkdir -p $T/modules/$release/systemd/sleep.conf.d
+	printf '[Sleep]\nAllowSuspend=yes\nAllowHibernation=no\nAllowSuspendThenHibernate=no\nAllowHybridSleep=no\n' \
+		> $T/modules/$release/systemd/sleep.conf.d/70-phone-sleep.conf
+fi
+ls $fw/slpi.* > /dev/null 2>&1 && echo sensors=sdsp >> $T/modules/$release/phone.conf
+mount -o bind $T/modules /sysroot/usr/lib/modules || fallback "cannot install the drivers"
+echo -n /usr/lib/modules/$release/firmware > /sys/module/firmware_class/parameters/path
+
+ucm=$T/ucm2
+mkdir -p $ucm/up $ucm/work
+cp -a /luma/ucm2/. $ucm/up/
+mount -t overlay -o lowerdir=/sysroot/usr/share/alsa/ucm2,upperdir=$ucm/up,workdir=$ucm/work \
+	overlay /sysroot/usr/share/alsa/ucm2 || say "no sound profile"
+
+S=/run/systemd/system
+mkdir -p $S/multi-user.target.wants /run/modprobe.d $T/bin
+cp /luma/denial/bin/* $T/bin/
+cp /luma/denial/units/* $S/
+for u in /luma/denial/units/*; do
+	ln -s "../${u##*/}" "$S/multi-user.target.wants/${u##*/}"
+done
+# The ADSP and Bluetooth wait for hiphi-hardware.service
+printf 'blacklist %s\n' qcom_q6v5_pas hci_uart qcom_iris > /run/modprobe.d/hiphi.conf
+# Denial's own kernel updates never apply here: boot is started from RAM and
+# every partition but userdata is read-only
+for u in phonewave-boot-accept slot-success; do
+	ln -sf /dev/null $S/$u.service
+done
+
+# The emulator's console belongs to hiphi-shell-emulator.service
+[ ! -c /dev/ttyAMA0 ] || ln -sf /dev/null $S/serial-getty@ttyAMA0.service
+
+say "starting Denial"
+umount /dev/pts /sys/kernel/config
+for m in /dev /run /proc /sys; do
+	mount --move $m "/sysroot$m" || fallback "cannot move $m"
+done
+exec switch_root /sysroot /usr/lib/systemd/systemd

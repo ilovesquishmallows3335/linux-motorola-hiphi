@@ -4,8 +4,9 @@ Goal: postmarketOS (renamed Nura in 2026) with Plasma Mobile on a mainline kerne
 Everything outside this folder is the Linux kernel; this folder has the rest.
 
 **Status:** runs on a real phone with full GPU acceleration, Wi-Fi, speakers and
-three cameras. The system used last is Luma, see "Luma" below; the postmarketOS
-parts are older and were not tried again with this kernel.
+three cameras. The system used last is Denial Mobile, see "Denial Mobile" below.
+The Luma and postmarketOS parts are older and were not tried again with this
+kernel.
 
 ## Running it
 
@@ -42,14 +43,18 @@ regions the bootloader reported.
 | GPU | Working. Start with `msm.enable_preemption=0`, see below |
 | CPU cache and memory scaling | Working |
 | Wi-Fi | Works with firmware 3.6510.41; .45 never finishes loading |
-| Bluetooth | Pairs, but the connection to a headset keeps dropping, cause unknown |
+| Bluetooth | Pairs, but the connection to a headset keeps dropping, also with the right firmware (`wcnhpbtfw21.tlv`). Cause unknown |
 | Battery status, charging | Working, with the phone's own ADSP firmware |
 | Speakers | Work, with their link kept awake; no speaker protection, so volume is capped |
 | Microphones | Enabled with a UCM profile, untested |
 | Cameras | Main (OV50A), ultrawide (S5KJN1) and selfie (OV60A, colours off) work with libcamera; autofocus on the rear ones is done by the app. Depth camera and stabiliser not used |
-| Motion and light sensors | Prepared (`luma/bin/sensors-setup`), never run |
+| Motion, compass, light and proximity sensors | Work through the sensor DSP |
+| Video decoder (H.264) | Works, a bit stuttery. Encoder not tried |
+| Clock | Keeps the time over restarts, with an offset saved by the system |
+| CPU idle states | Work |
 | Waydroid | Starts; storage needs `waydroid/remove-omx.py`, which is unconfirmed on the phone |
-| Modem, suspend, CPU idle states | Not started, sleep is switched off |
+| Sleep | Not finished: devices suspend and resume, real s2idle is not confirmed. Off by default |
+| Modem, USB-C video output | Not started |
 
 Phones with either Csot panel need another panel driver.
 
@@ -100,6 +105,28 @@ start. Updates of Luma are untested.
 
 `luma/setup.sh` downloads Luma on a phone that runs the installed postmarketOS.
 
+## Denial Mobile
+
+`luma/denial/` starts [Denial Mobile](https://denialwm.org), Arch Linux ARM with
+its own phone shell. This is not an official Denial port. The boot image is the
+one `luma/build-boot.sh` makes: without Denial it starts Luma, and
+`luma/bin/denial-setup`, run in Luma, downloads their published image into a
+file next to it. Then the same boot image starts Denial.
+
+- An image to flash needs `EXTRA=hiphi:hiphi.installed` when it is built and an
+  AVB footer. `only-denial` in Denial then deletes Luma, if that is wanted
+- The sensor, video and audio DSP firmware is read from the phone's own modem
+  partitions at each start, the sensor settings from its vendor partition
+- `report`, `slots`, `temps` and `sleep-test` are in `/run/hiphi/bin`
+- **The USB serial port is a root shell without a password.** Remove
+  `luma/denial/units/hiphi-shell-usb.service` for a phone you rely on
+- Charging gets hot. How hot was not measured; do not leave it unattended
+
+**The bootloader counts starts.** It gives the slot up after about seven unless
+the system marks it as good, which nothing here does by itself. Flashing `boot`
+again brings it back. Denial has `slot-success` for it, which writes to the
+partition table; that was only tested in an emulator.
+
 ## Not in the kernel
 
 - `initramfs/init` keeps the speaker link awake through sysfs. Without that the
@@ -113,5 +140,8 @@ start. Updates of Luma are untested.
 
 Motorola's published device trees and camera kernel (C-PHY settings), Luma's
 Fairphone 6 work, [sm-x800-linux](https://github.com/aaronsb/sm-x800-linux) (camera
-receiver, sensors, microphones), and the Xiaomi 12 (cupid), Xiaomi 13 (fuxi)
+receiver, sensors, microphones), [linux-perpetua](https://github.com/denialwm/linux-perpetua)
+and [phonewave](https://github.com/denialwm/phonewave) with the Realme GT2 Pro work
+in their pull requests 346 and 144 (video codec, thermal zones, SoundWire and
+amplifier resume, starting Denial), and the Xiaomi 12 (cupid), Xiaomi 13 (fuxi)
 and Galaxy Tab S8+ mainline ports.

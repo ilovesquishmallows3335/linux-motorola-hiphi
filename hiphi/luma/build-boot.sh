@@ -16,7 +16,7 @@ install -m755 "$fsck" "$r/bin/e2fsck"
 install -m755 "$here/init" "$r/init"
 install -m644 "$luma/scripts/mobile/common/initramfs/luma-ostree-boot.sh" "$r/luma/ostree-boot.sh"
 install -m644 "$luma"/config/mobile/{logind-handheld.conf,luma-shell-handheld.dconf,luma-greeter-handheld.dconf} "$r/luma/handheld/"
-cp -a "$here/units" "$here/bin" "$here/camera" "$r/luma/"
+cp -a "$here/units" "$here/bin" "$here/camera" "$here/denial" "$r/luma/"
 cp -a "$up/firmware" "$r/luma/firmware"
 rm -f "$r/luma/firmware/WHENCE"
 for f in "$up"/private/ov*.bin; do [ -f "$f" ] && install -m644 "$f" "$r/luma/firmware/"; done
@@ -29,4 +29,4 @@ install -m644 "$up/live/ucm/HiFi.conf" "$r/luma/ucm2/Qualcomm/sm8450/hiphi/"
 cp "$d/initramfs.lz4" "${out%.img}.initramfs"
 PYTHONPATH="$up/tools" mkbootimg --header_version 4 --kernel "$linux/arch/arm64/boot/Image" \
 	--ramdisk "$d/initramfs.lz4" \
-	--cmdline "hiphi:ostree=aboot hiphi:androidboot.slot_suffix=_a hiphi:enforcing=0 hiphi:msm.enable_preemption=0" -o "$out"
+	--cmdline "hiphi:ostree=aboot hiphi:androidboot.slot_suffix=_a hiphi:enforcing=0 hiphi:msm.enable_preemption=0 hiphi:cpuidle.off=0 hiphi:mem_sleep_default=s2idle${EXTRA:+ $EXTRA}" -o "$out"

@@ -1,0 +1,41 @@
+#!/bin/bash
+# Runs in Luma. Puts Denial Mobile (Arch Linux ARM) beside Luma, in one file
+# on the phone's storage. Luma is not changed. "denial-setup remove" takes it
+# away again.
+set -e
+data=/run/luma-hiphi/data d=$data/denial
+base=https://packages.denialwm.org/images name=denial-mobile-2026.12.20
+zip=5c6fee7189dc1f8c2fb385076c4c1c7839cdae2698aeaa251054efd169bcba18
+img=e61bfbfef5e4caf778d7dc6c3a1614851079cbc64a78743bc37773fb57ce10eb
+fail() { echo "Error: $*"; exit 1; }
+[ "$(id -u)" = 0 ] || fail "run this as root"
+mountpoint -q $data || fail "the phone's storage isn't at $data"
+if [ "$1" = remove ]; then
+	[ -d $d ] || fail "Denial isn't here"
+	printf 'This deletes Denial and everything in it, not Luma. Type DELETE to go on: '
+	read -r a; [ "$a" = DELETE ] || fail "cancelled, nothing was changed"
+	rm -rf --one-file-system $d; sync; echo "DENIAL IS GONE"; exit
+fi
+[ ! -f $d/ready ] || fail "Denial is already here. Start the Denial image again to use it."
+gb() { df -B1G --output=avail $data | tail -n 1 | tr -d ' '; }
+free=$(gb) size=32
+echo "$free GB are free on the phone's storage"
+[ $free -ge 56 ] || size=20
+[ $free -ge 38 ] || fail "Denial needs 38 GB free, to leave Luma some room"
+mkdir -p $d
+have=$(stat -c %s $d/dm.zip 2>/dev/null || echo 0)
+echo "1 of 3: downloading 2.4 GB"
+[ $have = 2448806833 ] || curl -f -# -C - --retry 5 -o $d/dm.zip $base/$name.zip || fail "the download stopped, run this again to go on"
+echo "$zip  $d/dm.zip" | sha256sum -c --quiet || { rm -f $d/dm.zip; fail "the download is damaged, run this again"; }
+echo "2 of 3: unpacking 7.7 GB"
+rm -f $d/root.img
+python3 -c 'import shutil, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+with z.open(sys.argv[2]) as f: shutil.copyfileobj(f, sys.stdout.buffer, 1 << 20)' $d/dm.zip $name/userdata.img |
+	python3 /run/luma-hiphi/bin/unsparse.py $d/root.img $img
+[ -f $d/root.img ] || fail "unpacking failed"
+echo "3 of 3: reserving $size GB and checking"
+fallocate -l ${size}G $d/root.img
+e2fsck -fy $d/root.img > $d/check.txt 2>&1 || [ $? -lt 4 ] || fail "the disk image is damaged, see $d/check.txt"
+rm -f $d/dm.zip; touch $d/ready; sync
+echo; echo "DENIAL IS READY. $(gb) GB are left for Luma's file to grow."

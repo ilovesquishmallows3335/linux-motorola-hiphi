@@ -89,6 +89,8 @@ data=/run/luma-hiphi/data
 mkdir -p $data
 check "$userdata" "the storage"
 mount -t ext4 -o noatime "$userdata" $data || fallback "cannot mount userdata"
+# Denial (denialwm.org), put beside Luma by bin/denial-setup
+[ -f $data/denial/ready ] && [ -f $data/denial/root.img ] && . /luma/denial/start
 disk=$data/luma/disk.raw
 [ -f $disk ] || fallback "no /luma/disk.raw on the phone's storage"
 loop=$(losetup -f) && losetup -o $((481 * 1024 * 1024)) "$loop" $disk ||

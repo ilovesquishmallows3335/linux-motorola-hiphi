@@ -1,0 +1,19 @@
+#!/bin/sh
+# Everything worth knowing after a start, in one file
+{
+uname -r; systemctl is-system-running; systemctl --failed --no-legend --plain
+echo "== denial"; systemctl is-active denial; journalctl -b -u denial --no-pager -o cat | tail -n 45 | cut -c1-190
+echo "== hardware"; cat /sys/class/drm/card*-DSI-1/status; ls /dev/dri /sys/class/net; cat /proc/asound/cards; cat /sys/class/power_supply/*/capacity 2>/dev/null
+echo "== sensors"; for d in /sys/class/remoteproc/remoteproc*; do echo "$(cat $d/name) $(cat $d/state)"; done; ls /dev/fastrpc* 2>/dev/null
+journalctl -b -u hexagonrpcd-stock-sensors@sdsp -u hexagonrpcd@sdsp -u steinerd --no-pager -o cat | tail -n 14 | cut -c1-170
+timeout 6 steinerctl raw accel 25 2>&1 | head -n 4
+echo "== bluetooth"; dmesg | grep -i "bluetooth: hci0" | cut -c1-120 | tail -n 14
+journalctl -b -u bluetooth --no-pager -o short-monotonic | grep -viE "endpoint|plugin" | sed -E 's/([0-9A-F]{2}[:_]){5}[0-9A-F]{2}/ADDRESS/g' | tail -n 12 | cut -c1-160
+echo "== clock"; date; cat /sys/class/rtc/rtc0/since_epoch; ls /var/lib/rtc-offset
+echo "== idle"; cat /sys/module/cpuidle/parameters/off; grep . /sys/devices/system/cpu/cpu0/cpuidle/state*/time 2>/dev/null; cat /sys/class/power_supply/*/power_now 2>/dev/null
+echo "== video"; grep -h iris /sys/class/video4linux/video*/name; journalctl -b -u hiphi-hardware --no-pager -o cat | tail -n 5
+dmesg | grep -iE "iris|vpu|videocc|video-codec" | grep -v sync_state | tail -n 8 | cut -c1-150
+echo "== start slots (read only)"; python3 -I /run/hiphi/bin/slots
+echo "== storage"; df -h / | tail -n 1; free -m | head -n 3
+echo "== kernel"; dmesg --level=emerg,alert,crit,err | cut -c1-150 | grep -vE 'Bpf|init:|libprocessgroup|healthd|apexd' | tail -n 25
+} 2>&1 | tee /root/report.txt
