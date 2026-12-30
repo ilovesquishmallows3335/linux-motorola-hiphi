@@ -967,6 +967,9 @@
 };
 
 &swr0 {
+	/* Both amplifiers are lost in a bus clash when the clock comes back */
+	qcom,no-clock-stop;
+
 	status = "okay";
 
 	left_spkr: speaker@0,1 {
