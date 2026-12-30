@@ -12,6 +12,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/regulator/consumer.h>
 
 #include <video/mipi_display.h>
@@ -31,6 +32,23 @@ static unsigned int refresh = 120;
 module_param(refresh, uint, 0444);
 MODULE_PARM_DESC(refresh, "Refresh rate in Hz: 60 or 120 (default)");
 
+/*
+ * Always-on display. While this is set, turning the output off leaves the
+ * panel lit: it goes on showing the last frame out of its own memory, at 60 Hz
+ * and the brightness it had, while the host powers down. The vendor describes
+ * no low power mode for this panel, so it stays in its normal one. The output
+ * may come back for single frames, such as a clock's next minute. Cleared, the
+ * next time the output turns on returns the panel to normal.
+ */
+static bool ambient;
+static int nt37701a_set_ambient(const char *val, const struct kernel_param *kp);
+static const struct kernel_param_ops nt37701a_ambient_ops = {
+	.set = nt37701a_set_ambient,
+	.get = param_get_bool,
+};
+module_param_cb(ambient, &nt37701a_ambient_ops, &ambient, 0644);
+MODULE_PARM_DESC(ambient, "Keep showing the last frame while the output is off");
+
 struct nt37701a {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
@@ -38,7 +56,18 @@ struct nt37701a {
 	struct gpio_desc *reset_gpio;
 	struct regulator_bulk_data *supplies;
 	bool booted;
+	/* Guards the state below against the ambient parameter */
+	struct mutex lock;
+	bool enabled;
+	/* Left lit and powered by the last disable */
+	bool retained;
+	/* Runs at the always-on rate */
+	bool slow;
 };
+
+/* The one panel, for the ambient parameter */
+static struct nt37701a *nt37701a_panel;
+static DEFINE_MUTEX(nt37701a_panel_lock);
 
 /* Vendor power-up order */
 static const struct regulator_bulk_data nt37701a_supplies[] = {
@@ -64,10 +93,52 @@ static void nt37701a_reset(struct nt37701a *ctx)
 	usleep_range(11000, 12000);
 }
 
-static void nt37701a_set_refresh(struct mipi_dsi_multi_context *ctx)
+static void nt37701a_set_rate(struct mipi_dsi_multi_context *ctx, bool slow)
 {
 	/* 1 = 60 Hz, 2 = 120 Hz, 3 = 90 Hz, 4 = 144 Hz, 8 = 48 Hz */
-	mipi_dsi_dcs_write_var_seq_multi(ctx, 0x2f, refresh == 60 ? 0x01 : 0x02);
+	mipi_dsi_dcs_write_var_seq_multi(ctx, 0x2f, slow ? 0x01 : 0x02);
+}
+
+static void nt37701a_set_refresh(struct mipi_dsi_multi_context *ctx)
+{
+	nt37701a_set_rate(ctx, refresh == 60);
+}
+
+/* Between the always-on rate and the normal one */
+static int nt37701a_set_slow(struct nt37701a *ctx, bool slow)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	lockdep_assert_held(&ctx->lock);
+	if (ctx->slow == slow)
+		return 0;
+
+	nt37701a_set_rate(&dsi_ctx, slow || refresh == 60);
+	if (!dsi_ctx.accum_err)
+		ctx->slow = slow;
+
+	return dsi_ctx.accum_err;
+}
+
+static int nt37701a_set_ambient(const char *val, const struct kernel_param *kp)
+{
+	struct nt37701a *ctx;
+	bool on;
+	int ret;
+
+	ret = kstrtobool(val, &on);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&nt37701a_panel_lock);
+	WRITE_ONCE(ambient, on);
+	ctx = nt37701a_panel;
+	if (on || !ctx)
+		return 0;
+
+	/* Cleared while the output shows a single frame: it now stays on */
+	guard(mutex)(&ctx->lock);
+	return ctx->enabled ? nt37701a_set_slow(ctx, false) : 0;
 }
 
 static void nt37701a_on(struct mipi_dsi_multi_context *ctx, u16 brightness)
@@ -118,11 +189,6 @@ static int nt37701a_prepare(struct drm_panel *panel)
 	struct drm_dsc_picture_parameter_set pps;
 	int ret;
 
-	ret = regulator_bulk_enable(ARRAY_SIZE(nt37701a_supplies), ctx->supplies);
-	if (ret < 0)
-		return ret;
-	usleep_range(10000, 11000);
-
 	/*
 	 * The vendor's rate control table allows a QP of 8 in the first range,
 	 * VESA's (and drm_dsc_helper's) only 4. The DSI host has just filled in
@@ -130,10 +196,28 @@ static int nt37701a_prepare(struct drm_panel *panel)
 	 */
 	ctx->dsc.rc_range_params[0].range_max_qp = 8;
 
+	guard(mutex)(&ctx->lock);
+
+	/* Still lit and set up */
+	if (ctx->retained) {
+		ctx->retained = false;
+		if (!READ_ONCE(ambient))
+			nt37701a_set_slow(ctx, false);
+		ctx->enabled = true;
+		return 0;
+	}
+
+	ret = regulator_bulk_enable(ARRAY_SIZE(nt37701a_supplies), ctx->supplies);
+	if (ret < 0)
+		return ret;
+	usleep_range(10000, 11000);
+
 	/* The bootloader has set up the panel already, so just pick the rate */
 	if (ctx->booted) {
 		ctx->booted = false;
 		nt37701a_set_refresh(&dsi_ctx);
+		ctx->slow = false;
+		ctx->enabled = true;
 		return 0;
 	}
 
@@ -147,6 +231,9 @@ static int nt37701a_prepare(struct drm_panel *panel)
 		dev_err(panel->dev, "init failed: %d\n", dsi_ctx.accum_err);
 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 		regulator_bulk_disable(ARRAY_SIZE(nt37701a_supplies), ctx->supplies);
+	} else {
+		ctx->slow = false;
+		ctx->enabled = true;
 	}
 
 	return dsi_ctx.accum_err;
@@ -156,6 +243,16 @@ static int nt37701a_disable(struct drm_panel *panel)
 {
 	struct nt37701a *ctx = to_nt37701a(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	guard(mutex)(&ctx->lock);
+	ctx->enabled = false;
+
+	/* A panel that does not take the slower rate goes dark as usual */
+	if (READ_ONCE(ambient) && system_state == SYSTEM_RUNNING &&
+	    !nt37701a_set_slow(ctx, true)) {
+		ctx->retained = true;
+		return 0;
+	}
 
 	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
@@ -168,6 +265,10 @@ static int nt37701a_disable(struct drm_panel *panel)
 static int nt37701a_unprepare(struct drm_panel *panel)
 {
 	struct nt37701a *ctx = to_nt37701a(panel);
+
+	guard(mutex)(&ctx->lock);
+	if (ctx->retained)
+		return 0;
 
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	regulator_bulk_disable(ARRAY_SIZE(nt37701a_supplies), ctx->supplies);
@@ -231,6 +332,10 @@ static int nt37701a_bl_update_status(struct backlight_device *bl)
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
 	int ret;
 
+	/* Turning off into the always-on display keeps the level it has */
+	if (READ_ONCE(ambient) && backlight_is_blank(bl))
+		return 0;
+
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 	ret = mipi_dsi_dcs_set_display_brightness_large(dsi,
 							backlight_get_brightness(bl));
@@ -258,6 +363,10 @@ static int nt37701a_probe(struct mipi_dsi_device *dsi)
 				   &nt37701a_panel_funcs, DRM_MODE_CONNECTOR_DSI);
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
+
+	ret = devm_mutex_init(dev, &ctx->lock);
+	if (ret)
+		return ret;
 
 	ret = devm_regulator_bulk_get_const(dev, ARRAY_SIZE(nt37701a_supplies),
 					    nt37701a_supplies, &ctx->supplies);
@@ -310,7 +419,16 @@ static int nt37701a_probe(struct mipi_dsi_device *dsi)
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "failed to attach to DSI host\n");
 
+	guard(mutex)(&nt37701a_panel_lock);
+	nt37701a_panel = ctx;
+
 	return 0;
+}
+
+static void nt37701a_remove(struct mipi_dsi_device *dsi)
+{
+	guard(mutex)(&nt37701a_panel_lock);
+	nt37701a_panel = NULL;
 }
 
 static const struct of_device_id nt37701a_of_match[] = {
@@ -321,6 +439,7 @@ MODULE_DEVICE_TABLE(of, nt37701a_of_match);
 
 static struct mipi_dsi_driver nt37701a_driver = {
 	.probe = nt37701a_probe,
+	.remove = nt37701a_remove,
 	.driver = {
 		.name = "panel-motorola-hiphi-nt37701a",
 		.of_match_table = nt37701a_of_match,

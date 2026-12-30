@@ -179,3 +179,5 @@
 - denial7: iris for SM8450, firmware vpu20_4v.mbn read once from vendor in super by bin/hardware. Includes the CPU cooling of denial6. QEMU only
 - CONFIRMED on the phone (denial7): iris decodes H.264 with vpu20_4v.mbn, which is in modem_b/image only (May 2022), a bit stuttery. denial8 loads it by itself
 - CONFIRMED on the phone: denial8 works, the video wallpaper plays
+- The iris encoder fails with an I/O error in screen-record, so users cannot open it since denial9
+- denial9: always-on display, the panel stays lit out of its own memory while the output is off (parameter ambient). Untested on the phone

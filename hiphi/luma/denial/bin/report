@@ -13,6 +13,7 @@ echo "== clock"; date; cat /sys/class/rtc/rtc0/since_epoch; ls /var/lib/rtc-offs
 echo "== idle"; cat /sys/module/cpuidle/parameters/off; grep . /sys/devices/system/cpu/cpu0/cpuidle/state*/time 2>/dev/null; cat /sys/class/power_supply/*/power_now 2>/dev/null
 echo "== video"; grep -h iris /sys/class/video4linux/video*/name; journalctl -b -u hiphi-hardware --no-pager -o cat | tail -n 5
 dmesg | grep -iE "iris|vpu|videocc|video-codec" | grep -v sync_state | tail -n 8 | cut -c1-150
+echo "== always-on"; ls -l /sys/module/panel_motorola_hiphi_nt37701a/parameters/ambient; cat /sys/module/panel_motorola_hiphi_nt37701a/parameters/ambient /etc/denial/ambient-display.json; journalctl -b -u denial --no-pager -o cat | grep -iE "always-on|ambient" | tail -n 4
 echo "== start slots (read only)"; python3 -I /run/hiphi/bin/slots
 echo "== storage"; df -h / | tail -n 1; free -m | head -n 3
 echo "== kernel"; dmesg --level=emerg,alert,crit,err | cut -c1-150 | grep -vE 'Bpf|init:|libprocessgroup|healthd|apexd' | tail -n 25

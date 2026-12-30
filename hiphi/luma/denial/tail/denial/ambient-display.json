@@ -1,0 +1,5 @@
+{
+  "output": "DSI-1",
+  "switch": "/sys/module/panel_motorola_hiphi_nt37701a/parameters/ambient",
+  "brightness": 40
+}

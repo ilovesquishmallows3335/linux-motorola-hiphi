@@ -69,6 +69,11 @@ for u in /luma/denial/units/*; do
 done
 # The ADSP and Bluetooth wait for hiphi-hardware.service
 printf 'blacklist %s\n' qcom_q6v5_pas hci_uart qcom_iris > /run/modprobe.d/hiphi.conf
+# The recording half of the video chip fails here, and screen-record takes it
+# when it can. Without it ffmpeg does the work.
+mkdir -p /run/udev/rules.d
+echo 'SUBSYSTEM=="video4linux", ATTR{name}=="qcom-iris-encoder", TAG-="uaccess", GROUP="root", MODE="0600"' \
+	> /run/udev/rules.d/72-hiphi-video.rules
 # Denial's own kernel updates never apply here: boot is started from RAM and
 # every partition but userdata is read-only
 for u in phonewave-boot-accept slot-success; do
