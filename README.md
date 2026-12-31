@@ -1,7 +1,7 @@
 # linux-motorola-hiphi
 
 Mainline Linux 7.4 for the Motorola Edge 30 Pro (hiphi, Snapdragon 8 Gen 1),
-running postmarketOS with Plasma Mobile.
+running any distro (hopefully)
 
 What works, how to build it and how to start it: [hiphi/README.md](hiphi/README.md).
 
